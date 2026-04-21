@@ -24,7 +24,7 @@ figure()
 set(gcf, 'NumberTitle', 'off')
 set(gcf, 'Name', sprintf('Maximum Strain Failure Criterion - Laminate %d', id))
 hold on
-mstrn_envelope(v12, v21, Xt, Xc, Yt, Yc, S)
+mstrn_envelope(v12, v21, Xt, -Xc, Yt, -Yc, S)
 
 ply_num = zeros(length(theta) * 2, 1);
 flag_vec = zeros(length(theta) * 2, 1);

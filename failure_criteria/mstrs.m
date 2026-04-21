@@ -18,7 +18,7 @@ figure()
 set(gcf, 'NumberTitle', 'off')
 set(gcf, 'Name', sprintf('Maximum Stress Failure Criterion - Laminate %d', id))
 hold on
-mstrs_envelope(Xt, Xc, Yt, Yc, S)
+mstrs_envelope(Xt, -Xc, Yt, -Yc, S)
 
 ply_num = zeros(length(theta) * 2, 1);
 flag_vec = zeros(length(theta) * 2, 1);

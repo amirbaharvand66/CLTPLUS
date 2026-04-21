@@ -35,7 +35,7 @@ y = linspace(Yc, Yt, n);
 z = linspace(-S, S, n);
 [y, z] = meshgrid(y, z);
 
-x = -Xc * ones(size(y));
+x = Xc * ones(size(y));
 mesh(x, y, z, 'FaceColor','b', 'FaceAlpha',0.1, 'EdgeColor','none')
 x = Xt * ones(size(y));
 mesh(x, y, z, 'FaceColor','b', 'FaceAlpha',0.1, 'EdgeColor','none')

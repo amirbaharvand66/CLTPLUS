@@ -18,7 +18,7 @@ figure()
 set(gcf, 'NumberTitle', 'off')
 set(gcf, 'Name', sprintf('Tsai-Hill Failure Criterion - Laminate %d', id))
 hold on
-tsai_hill_envelope(Xt, Xc, Yt, Yc, S)
+tsai_hill_envelope(Xt, -Xc, Yt, -Yc, S)
 
 
 ply_num = zeros(length(theta) * 2, 1);
