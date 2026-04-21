@@ -19,7 +19,7 @@ figure()
 set(gcf, 'NumberTitle', 'off')
 set(gcf, 'Name', sprintf('Hashin-Rotem Failure Criterion - Laminate %d \n N.B. Alpha parameter is set to zero.', id))
 hold on
-hashin_envelope(Xt, Xc, Yt, Yc, S)
+hashin_envelope(Xt, -Xc, Yt, -Yc, S)
 
 ply_num = zeros(length(theta) * 2, 1);
 flag_vec = zeros(length(theta) * 2, 1);
@@ -176,9 +176,9 @@ for ii = 2:size(fail_rpt, 1)
 end
 
 
-title({'Ply number (Ply angle$^{\pm}$)', ...
-    '(+) Laminate top surface (-) Laminate bottom surface', ...
-    'Units acoording to input values'}, 'Interpreter','latex', 'FontSize', 20)
+% title({'Ply number (Ply angle$^{\pm}$)', ...
+%     '(+) Laminate top surface (-) Laminate bottom surface', ...
+%     'Units acoording to input values'}, 'Interpreter','latex', 'FontSize', 20)
 grid on
 box on
 view(-45, 45)
