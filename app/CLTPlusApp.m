@@ -1,0 +1,221 @@
+classdef CLTPlusApp < handle
+    properties (SetAccess = private)
+        Figure
+        State
+        Registry
+        ActiveModule
+        InputControls
+        Results
+        Navigation
+        SharedSummary
+        StatusLine
+        TheoryToggle
+        TheoryPanel
+        TheoryText
+        RootGrid
+        InputsPanel
+        ResultsPanel
+    end
+
+    methods
+        function obj = CLTPlusApp(varargin)
+            parser = inputParser;
+            addParameter(parser, 'Visible', 'on', ...
+                @(value) ischar(value) || (isstring(value) && isscalar(value)));
+            parse(parser, varargin{:});
+            visible = validatestring(char(parser.Results.Visible), {'on', 'off'});
+
+            obj.State = AppState();
+            obj.Registry = ModuleRegistry();
+            [~, order] = sort([obj.Registry.courseOrder]);
+            obj.Registry = obj.Registry(order);
+            obj.Results = struct();
+
+            obj.Figure = uifigure( ...
+                'Name', 'CLTPLUS', ...
+                'Visible', visible);
+            obj.RootGrid = uigridlayout(obj.Figure, [4, 1]);
+            obj.RootGrid.RowHeight = {48, '1x', 0, 26};
+            obj.RootGrid.ColumnWidth = {'1x'};
+            obj.RootGrid.Padding = [8, 8, 8, 8];
+            obj.RootGrid.RowSpacing = 6;
+
+            obj.buildShell();
+            obj.selectModule(obj.Registry(1).id);
+        end
+
+        function result = run(obj)
+            result = struct();
+            previousState = obj.State;
+            try
+                inputs = obj.ActiveModule.readInputs(obj.InputControls);
+                candidateMaterial = inputs.material;
+                candidateLayup = inputs.layup;
+                result = obj.ActiveModule.run( ...
+                    candidateMaterial, candidateLayup, obj.State.loads, struct());
+                obj.ActiveModule.buildResults(obj.ResultsPanel, result);
+                obj.State.material = candidateMaterial;
+                obj.State.layup = candidateLayup;
+                obj.Results = result;
+                obj.updateSharedSummary();
+                obj.updateTheoryText();
+                if isempty(result.warnings)
+                    obj.setStatus('ABD calculation completed.');
+                else
+                    obj.setStatus(strjoin(result.warnings, '  |  '));
+                end
+            catch exception
+                obj.State = previousState;
+                obj.Results = struct();
+                delete(obj.ResultsPanel.Children);
+                obj.setStatus(['Input/calculation error: ', exception.message]);
+            end
+        end
+
+        function close(obj)
+            if ~isempty(obj.Figure) && isvalid(obj.Figure)
+                delete(obj.Figure);
+            end
+        end
+    end
+
+    methods (Access = private)
+        function buildShell(obj)
+            top = uipanel(obj.RootGrid, 'BorderType', 'none');
+            top.Layout.Row = 1;
+            topGrid = uigridlayout(top, [1, 2]);
+            topGrid.ColumnWidth = {'1x', 150};
+            topGrid.Padding = [4, 2, 4, 2];
+            obj.SharedSummary = uilabel(topGrid, ...
+                'Text', '', ...
+                'WordWrap', 'on');
+            obj.SharedSummary.Layout.Column = 1;
+            obj.TheoryToggle = uicheckbox(topGrid, ...
+                'Text', 'Show theory', ...
+                'Value', false, ...
+                'ValueChangedFcn', @(~, ~) obj.toggleTheory());
+            obj.TheoryToggle.Layout.Column = 2;
+
+            main = uigridlayout(obj.RootGrid, [1, 3]);
+            main.Layout.Row = 2;
+            main.ColumnWidth = {170, '1x', '1x'};
+            main.RowHeight = {'1x'};
+            main.ColumnSpacing = 8;
+            main.Padding = [0, 0, 0, 0];
+
+            navigationPanel = uipanel(main, 'Title', 'Modules');
+            navigationPanel.Layout.Column = 1;
+            navigationGrid = uigridlayout(navigationPanel, [1, 1]);
+            navigationGrid.Padding = [4, 4, 4, 4];
+            titles = {obj.Registry.title};
+            ids = {obj.Registry.id};
+            obj.Navigation = uilistbox(navigationGrid, ...
+                'Items', titles, ...
+                'ItemsData', ids, ...
+                'Value', ids{1}, ...
+                'ValueChangedFcn', @(source, ~) obj.selectModule(source.Value));
+
+            obj.InputsPanel = uipanel(main, 'Title', 'Inputs');
+            obj.InputsPanel.Layout.Column = 2;
+            obj.ResultsPanel = uipanel(main, 'Title', 'Results');
+            obj.ResultsPanel.Layout.Column = 3;
+
+            obj.TheoryPanel = uipanel(obj.RootGrid, 'Title', 'Theory');
+            obj.TheoryPanel.Layout.Row = 3;
+            theoryGrid = uigridlayout(obj.TheoryPanel, [1, 1]);
+            theoryGrid.Padding = [4, 4, 4, 4];
+            obj.TheoryText = uitextarea(theoryGrid, ...
+                'Editable', 'off', ...
+                'Value', {'Select Show theory to view equations and intermediate values.'});
+            obj.TheoryPanel.Visible = 'off';
+
+            obj.StatusLine = uilabel(obj.RootGrid, ...
+                'Text', 'Ready.', ...
+                'WordWrap', 'on');
+            obj.StatusLine.Layout.Row = 4;
+            obj.updateSharedSummary();
+        end
+
+        function selectModule(obj, moduleId)
+            index = find(strcmp({obj.Registry.id}, char(moduleId)), 1);
+            if isempty(index)
+                obj.setStatus(['Unknown module: ', char(moduleId)]);
+                return
+            end
+
+            descriptor = obj.Registry(index);
+            obj.ActiveModule = descriptor.constructor();
+            delete(obj.InputsPanel.Children);
+            delete(obj.ResultsPanel.Children);
+            obj.InputControls = obj.ActiveModule.buildInputs( ...
+                obj.InputsPanel, obj.State, @() obj.run());
+            obj.Results = struct();
+            obj.updateTheoryText();
+            obj.setStatus(['Ready: ', descriptor.title]);
+        end
+
+        function updateSharedSummary(obj)
+            if isempty(obj.State)
+                return
+            end
+            angles = sprintf('%g ', obj.State.layup.angles_deg);
+            angles = strtrim(angles);
+            thicknesses = obj.State.layup.thickness_mm;
+            if all(thicknesses == thicknesses(1))
+                thicknessSummary = sprintf('%.4g mm/ply', thicknesses(1));
+            else
+                thicknessSummary = [mat2str(thicknesses, 4), ' mm/ply'];
+            end
+            material = obj.State.material;
+            obj.SharedSummary.Text = sprintf( ...
+                'Material: E11 %.4g MPa, E22 %.4g MPa, G12 %.4g MPa, v12 %.4g  |  Layup bottom-to-top: [%s] deg; total thickness %.4g mm; ply thickness %s', ...
+                material.E11, material.E22, material.G12, material.v12, ...
+                angles, sum(thicknesses), thicknessSummary);
+        end
+
+        function toggleTheory(obj)
+            isVisible = logical(obj.TheoryToggle.Value);
+            rowHeight = obj.RootGrid.RowHeight;
+            if isVisible
+                obj.TheoryPanel.Visible = 'on';
+                rowHeight{3} = 120;
+            else
+                obj.TheoryPanel.Visible = 'off';
+                rowHeight{3} = 0;
+            end
+            obj.RootGrid.RowHeight = rowHeight;
+            obj.updateTheoryText();
+        end
+
+        function updateTheoryText(obj)
+            if isempty(obj.ActiveModule) || isempty(fieldnames(obj.Results))
+                obj.TheoryText.Value = {'Run the module to show equations and intermediate values.'};
+                return
+            end
+            theory = obj.ActiveModule.theory(obj.Results);
+            lines = [theory.equations, {'Assumptions:'}, ...
+                strcat('  - ', theory.assumptions), {'Q (MPa):'}, ...
+                obj.matrixLines(theory.intermediate.Q), {'Qbar per ply (MPa):'}];
+            for ply = 1:size(theory.intermediate.Qbar, 3)
+                lines{end + 1} = sprintf('  Ply %d: %s', ply, ...
+                    mat2str(theory.intermediate.Qbar(:, :, ply), 6)); %#ok<AGROW>
+            end
+            lines{end + 1} = ['z coordinates (mm): ', ...
+                mat2str(theory.intermediate.z_mm, 6)];
+            obj.TheoryText.Value = lines;
+        end
+
+        function lines = matrixLines(~, matrix)
+            lines = cell(size(matrix, 1), 1);
+            for row = 1:size(matrix, 1)
+                lines{row} = ['  ', mat2str(matrix(row, :), 6)];
+            end
+        end
+
+        function setStatus(obj, message)
+            if isvalid(obj.StatusLine)
+                obj.StatusLine.Text = char(message);
+            end
+        end
+    end
+end
