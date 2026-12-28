@@ -138,9 +138,17 @@ app = CLTPlusApp('Visible', 'off');
 cleanup = onCleanup(@() app.close());
 verifyEqual(testCase, app.Figure.Visible, matlab.lang.OnOffSwitchState.off);
 verifyEqual(testCase, app.RootGrid.RowHeight{3}, 0);
+app.TheoryToggle.Value = true;
+callback = app.TheoryToggle.ValueChangedFcn;
+callback(app.TheoryToggle, []);
 results = app.run();
 verifyTrue(testCase, isfield(results, 'A'));
 verifySize(testCase, results.A, [3, 3]);
+verifyFalse(testCase, contains(lower(app.StatusLine.Text), 'error'));
+verifyGreaterThan(testCase, numel(app.ResultsPanel.Children), 0);
+theoryText = strjoin(string(app.TheoryText.Value(:)), newline);
+verifyTrue(testCase, contains(theoryText, 'A = sum_k Qbar_k'));
+verifyTrue(testCase, contains(theoryText, 'Q (MPa):'));
 verifyTrue(testCase, isvalid(app.Figure));
 app.close();
 verifyFalse(testCase, isvalid(app.Figure));
@@ -155,6 +163,21 @@ results = app.run();
 verifyTrue(testCase, isfield(results, 'A'));
 verifySubstring(testCase, app.SharedSummary.Text, 'total thickness 1.125 mm');
 verifySubstring(testCase, app.SharedSummary.Text, 'ply thickness [0.25 0.125');
+end
+
+function testTheoryRenderFailurePreservesResults(testCase)
+app = CLTPlusApp('Visible', 'off');
+cleanup = onCleanup(@() app.close());
+app.TheoryToggle.Value = true;
+callback = app.TheoryToggle.ValueChangedFcn;
+callback(app.TheoryToggle, []);
+delete(app.TheoryText);
+
+results = app.run();
+verifyTrue(testCase, isfield(results, 'A'));
+verifyGreaterThan(testCase, numel(app.ResultsPanel.Children), 0);
+verifySubstring(testCase, app.StatusLine.Text, 'Theory display error:');
+verifyFalse(testCase, contains(app.StatusLine.Text, 'Input/calculation error:'));
 end
 
 function testFailedRunDoesNotCommitEditedState(testCase)
