@@ -45,7 +45,6 @@ classdef CLTPlusApp < handle
         end
 
         function result = run(obj)
-            result = struct();
             previousState = obj.State;
             try
                 inputs = obj.ActiveModule.readInputs(obj.InputControls);
@@ -58,7 +57,6 @@ classdef CLTPlusApp < handle
                 obj.State.layup = candidateLayup;
                 obj.Results = result;
                 obj.updateSharedSummary();
-                obj.updateTheoryText();
                 if isempty(result.warnings)
                     obj.setStatus('ABD calculation completed.');
                 else
@@ -66,9 +64,17 @@ classdef CLTPlusApp < handle
                 end
             catch exception
                 obj.State = previousState;
+                result = struct();
                 obj.Results = struct();
                 delete(obj.ResultsPanel.Children);
                 obj.setStatus(['Input/calculation error: ', exception.message]);
+                return
+            end
+
+            try
+                obj.updateTheoryText();
+            catch exception
+                obj.setStatus(['Theory display error: ', exception.message]);
             end
         end
 
@@ -193,15 +199,21 @@ classdef CLTPlusApp < handle
                 return
             end
             theory = obj.ActiveModule.theory(obj.Results);
-            lines = [theory.equations, {'Assumptions:'}, ...
-                strcat('  - ', theory.assumptions), {'Q (MPa):'}, ...
-                obj.matrixLines(theory.intermediate.Q), {'Qbar per ply (MPa):'}];
+            qLines = obj.matrixLines(theory.intermediate.Q);
+            qbarLines = cell(size(theory.intermediate.Qbar, 3), 1);
             for ply = 1:size(theory.intermediate.Qbar, 3)
-                lines{end + 1} = sprintf('  Ply %d: %s', ply, ...
-                    mat2str(theory.intermediate.Qbar(:, :, ply), 6)); %#ok<AGROW>
+                qbarLines{ply} = sprintf('  Ply %d: %s', ply, ...
+                    mat2str(theory.intermediate.Qbar(:, :, ply), 6));
             end
-            lines{end + 1} = ['z coordinates (mm): ', ...
-                mat2str(theory.intermediate.z_mm, 6)];
+            lines = vertcat( ...
+                theory.equations(:), ...
+                {'Assumptions:'}, ...
+                strcat('  - ', theory.assumptions(:)), ...
+                {'Q (MPa):'}, ...
+                qLines(:), ...
+                {'Qbar per ply (MPa):'}, ...
+                qbarLines(:), ...
+                {['z coordinates (mm): ', mat2str(theory.intermediate.z_mm, 6)]});
             obj.TheoryText.Value = lines;
         end
 
