@@ -29,8 +29,14 @@ classdef CltAbdModule
                     'Text', [fieldNames{k}, ' (', fieldUnits{k}, ')']);
                 label.Layout.Row = row;
                 label.Layout.Column = 1;
-                field = uieditfield(layout, 'numeric', ...
-                    'Value', state.material.(fieldNames{k}));
+                if strcmp(fieldNames{k}, 'E11')
+                    field = uieditfield(layout, 'numeric', ...
+                        'Value', state.material.(fieldNames{k}), ...
+                        'ValueDisplayFormat', '%.15g');
+                else
+                    field = uieditfield(layout, 'numeric', ...
+                        'Value', state.material.(fieldNames{k}));
+                end
                 field.Layout.Row = row;
                 field.Layout.Column = 2;
                 controls.materialFields.(fieldNames{k}) = field;
@@ -347,6 +353,7 @@ axesHandle.YLabel.String = 'z (mm)';
 hold(axesHandle, 'on');
 materialKeys = repmat({'single-material'}, 1, numel(results.angles_deg));
 colors = stack_ply_colors(materialKeys, results.angles_deg);
+isHybridStack = numel(unique(materialKeys)) > 1;
 maxLegendEntries = numel(results.angles_deg);
 legendHandles = gobjects(maxLegendEntries, 1);
 legendLabels = cell(maxLegendEntries, 1);
@@ -378,8 +385,12 @@ for ply = 1:numel(results.angles_deg)
         else
             displayAngle = normalizedAngle;
         end
-        legendLabels{legendCount} = sprintf( ...
-            '%s / %g deg', materialKeys{ply}, displayAngle);
+        if isHybridStack
+            legendLabels{legendCount} = sprintf( ...
+                '%s / %g deg', materialKeys{ply}, displayAngle);
+        else
+            legendLabels{legendCount} = sprintf('%g deg', displayAngle);
+        end
     end
 end
 legend(axesHandle, legendHandles(1:legendCount), legendLabels(1:legendCount), ...

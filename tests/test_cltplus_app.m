@@ -147,7 +147,13 @@ verifyEqual(testCase, app.Figure.Visible, matlab.lang.OnOffSwitchState.off);
 verifyEqual(testCase, app.RootGrid.RowHeight{3}, 0);
 verifyTrue(testCase, isfield(app.Results, 'A'));
 verifySubstring(testCase, app.SharedSummary.Text, 'E11 145000 MPa');
-verifyGreaterThan(testCase, numel(findall(app.ResultsPanel, 'Type', 'legend')), 0);
+verifyEqual(testCase, app.InputControls.materialFields.E11.ValueDisplayFormat, ...
+    '%.15g');
+legends = findall(app.ResultsPanel, 'Type', 'legend');
+verifyGreaterThan(testCase, numel(legends), 0);
+legendLabels = string(legends(1).String);
+verifyFalse(testCase, any(contains(legendLabels, 'single-material')));
+verifyTrue(testCase, any(legendLabels == '0 deg'));
 app.TheoryToggle.Value = true;
 callback = app.TheoryToggle.ValueChangedFcn;
 callback(app.TheoryToggle, []);
@@ -179,6 +185,15 @@ verifyEqual(testCase, app.State, committed);
 verifyEqual(testCase, app.Results.stress.N_N_per_mm, committed.loads.N);
 verifyEqual(testCase, app.InputControls.criterion.Value, 'compare-all');
 verifyFalse(testCase, contains(lower(app.StatusLine.Text), 'error'));
+verifyEqual(testCase, app.Results.critical.criterion, 'tsai_hill');
+verifyTrue(testCase, any(app.Results.critical.ply == [1, 8]));
+verifyEqual(testCase, app.Results.critical.reserve_factor, ...
+    1.3681882565181169, 'AbsTol', 1e-10);
+verifyLessThan(testCase, app.Results.critical.failure_index, 1);
+verifySubstring(testCase, app.Results.summary_text, ...
+    'selected by minimum reserve factor');
+verifySubstring(testCase, app.Results.summary_text, ...
+    'governing mode: interactive criterion (no single mode)');
 
 tables = findall(app.ResultsPanel, 'Type', 'uitable');
 verifyEqual(testCase, numel(tables), 1);
@@ -200,8 +215,9 @@ verifyLessThan(testCase, data{1, 4}, data{2, 4});
 verifyTrue(testCase, any(strcmp(app.Results.critical.surface, {'Bottom', 'Top'})));
 verifySubstring(testCase, app.Results.summary_text, ...
     ['physical ', lower(app.Results.critical.surface), ' surface']);
-verifySubstring(testCase, app.Results.summary_text, 'mode ');
-verifySubstring(testCase, app.Results.summary_text, 'Compare all:');
+verifySubstring(testCase, app.Results.summary_text, 'governing mode:');
+verifySubstring(testCase, app.Results.summary_text, ...
+    'Compare all (selected by minimum reserve factor):');
 
 stressBeforeSelection = app.Results.stress;
 app.InputControls.criterion.Value = 'maximum_stress';
@@ -209,7 +225,15 @@ selectionCallback = app.InputControls.criterion.ValueChangedFcn;
 selectionCallback(app.InputControls.criterion, []);
 verifyEqual(testCase, app.Results.stress, stressBeforeSelection);
 verifyEqual(testCase, app.Results.selected_criterion, 'maximum_stress');
+[~, expectedCriticalSample] = min( ...
+    app.Results.criteria.maximum_stress.reserve_factor);
+verifyEqual(testCase, app.Results.critical.sample_index, expectedCriticalSample);
+verifyNotEmpty(testCase, app.Results.critical.mode);
+verifyLessThan(testCase, app.Results.critical.failure_index, 1);
 verifySubstring(testCase, app.Results.summary_text, 'Maximum stress');
+verifySubstring(testCase, app.Results.summary_text, ...
+    'selected by minimum reserve factor');
+verifyFalse(testCase, contains(app.Results.summary_text, 'governing mode: none'));
 verifyFalse(testCase, contains(lower(app.StatusLine.Text), 'error'));
 
 app.TheoryToggle.Value = true;
@@ -220,6 +244,36 @@ verifyTrue(testCase, contains(theoryText, 'epsilon_global(z)'));
 verifyTrue(testCase, contains(theoryText, 'eXt=Xt/E11'));
 verifyTrue(testCase, contains(theoryText, 'epsilon0:'));
 verifyTrue(testCase, contains(theoryText, 'kappa0_per_mm:'));
+verifyTrue(testCase, contains(theoryText, ...
+    'raw FI values are not comparable'));
+end
+
+function testCompareAllUsesReserveFactorAcrossLinearAndQuadraticCriteria(testCase)
+state = AppState();
+module = PlyStressFailureModule();
+layup = state.layup;
+results = module.run(state.material, layup, state.loads, ...
+    struct('criterion', 'compare-all'));
+
+linearFI = 0.7;
+quadraticFI = 0.6;
+linearRF = 1 / linearFI;
+quadraticRF = sqrt(1 / quadraticFI);
+results.criteria.maximum_stress.failure_index(:) = linearFI;
+results.criteria.maximum_stress.reserve_factor(:) = linearRF;
+results.criteria.maximum_strain.reserve_factor(:) = Inf;
+results.criteria.tsai_hill.failure_index(:) = quadraticFI;
+results.criteria.tsai_hill.reserve_factor(:) = quadraticRF;
+results.criteria.hashin_rotem.reserve_factor(:) = Inf;
+
+verifyLessThan(testCase, quadraticFI, linearFI);
+verifyLessThan(testCase, quadraticRF, linearRF);
+selected = module.selectCriterion(results, 'compare-all');
+verifyEqual(testCase, selected.critical.criterion, 'tsai_hill');
+verifyEqual(testCase, selected.critical.failure_index, quadraticFI);
+verifyEqual(testCase, selected.critical.reserve_factor, quadraticRF);
+verifySubstring(testCase, selected.summary_text, ...
+    'Compare all (selected by minimum reserve factor)');
 end
 
 function testFailureLoadsCommitAndTheoryFailureRetention(testCase)
