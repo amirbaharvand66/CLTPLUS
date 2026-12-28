@@ -27,6 +27,7 @@ end
 
 function testABDBaselinesAndAnalyticalInvariants(testCase)
 % Captured from the current MATLAB implementation; not validated references.
+% Units: E and strengths are MPa; ply thickness is mm; A is N/mm and D is N·mm.
 expected(1).A = [38213.2563242592, 1196.67829015443, 0; ...
                  1196.67829015443, 38213.2563242592, 0; ...
                  0, 0, 1750];
@@ -74,6 +75,7 @@ end
 function testMaximumStressBaselines(testCase)
 % Failure indices/safety factors are captured current outputs, not validated
 % references. Material and load inputs come from lam_prop/lamina_prop.m.
+% Units: E and strengths are MPa; ply thickness is mm; load resultants N are N/mm.
 layups = {[0, 90, 90, 0], [0, 45, -45, 90, 90, -45, 45, 0]};
 expectedPerPly = {
     [0.774898125509373, 1.29049221708035; ...

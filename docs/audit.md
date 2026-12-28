@@ -81,17 +81,17 @@ This is a proposed boundary, not a claim that the existing functions already sat
 
 ## Blockers and observed discrepancies
 
-- **Unit mismatch with the new rule:** the existing demo uses moduli/strengths in MPa, ply thickness in mm, and loads documented as N/mm and N·mm/mm. `fiber_resin_prop.m` documents density in tonne/mm³. This is not SI throughout; the later core/UI work needs an explicitly reviewed migration/conversion boundary.
+- **Unit convention decided:** retain the legacy MPa / mm / N-per-mm / N·mm-per-mm system for internal computation. Every struct field and UI input must state its unit, and conversion to other display units belongs only at the UI boundary. Existing density data is documented in tonne/mm³ and must also remain explicitly unit-labeled.
 - **Mixed side effects:** core-adjacent module paths use figures, plots, console output, Excel writes, and `save`. There is no existing module registry, shared material/layup/load state contract, or programmatic teaching UI.
-- **Potential local-strain assignment discrepancy:** near the end of `modules/clt.m`, `laminate.strsstrn.lclstrn` is assigned `ls`, the local stress array, rather than `le`, the local strain array computed earlier. This appears inconsistent with the field name and should be checked against intended behavior; it was not changed.
-- **Fixed name in Lekhnitskii input:** `modules/lekhnitskii.m` reads loads from `mat.mat2.lekh` rather than using its `lamina_name` argument to select the material. Confirm intended multi-material behavior before any future change.
+- **Potential local-strain assignment discrepancy:** near the end of `modules/clt.m`, `laminate.strsstrn.lclstrn` is assigned `ls`, the local stress array, rather than `le`, the local strain array computed earlier. This appears inconsistent with the field name and remains an open item for a later, separately approved fix; it was not changed.
+- **Fixed name in Lekhnitskii input:** `modules/lekhnitskii.m` reads loads from `mat.mat2.lekh` rather than using its `lamina_name` argument to select the material. This remains an open item for a later, separately approved fix; it was not changed.
 - **Report behavior:** `export/clt_report.m` deletes the prior `laminate{id}_rpt.xlsx` before writing a replacement and toggles the recycle setting. Review that destructive side effect and its error behavior before GUI wiring; report generation was disabled in the golden-test path.
 - **No independent physics reference was supplied.** The current-output values recorded in `tests/test_cltplus_golden.m` are baselines only, not validated references. All captured A/B/D matrices and maximum-stress failure-index/safety-factor values still require textbook or hand verification. The analytical invariants in the tests check structural properties, not absolute correctness of those outputs.
 - **Future low-velocity impact scope is not specified here.** No impact implementation or design assumptions are present in this audit.
 
 ## Open questions for later implementation
 
-- What SI unit convention and UI display units should be adopted for the legacy MPa/mm inputs, including density and load/moment fields?
+- Which display units should the UI offer for the decided legacy internal unit system, including density and load/moment fields?
 - Which textbook/hand-calculation cases and acceptable tolerances will validate each core function beyond captured current output?
 - What contract shape and ownership rules should the registry use for shared material, layup, loads, and results?
 - Which physical assumptions, laminate damage model, boundary conditions, and validation sources will govern the future low-velocity impact module?
