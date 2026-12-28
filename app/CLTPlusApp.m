@@ -45,25 +45,42 @@ classdef CLTPlusApp < handle
         end
 
         function result = run(obj)
-            previousState = obj.State;
             try
                 inputs = obj.ActiveModule.readInputs(obj.InputControls);
-                candidateMaterial = inputs.material;
-                candidateLayup = inputs.layup;
+                candidateMaterial = obj.State.material;
+                candidateLayup = obj.State.layup;
+                candidateLoads = obj.State.loads;
+                if isfield(inputs, 'material')
+                    candidateMaterial = inputs.material;
+                end
+                if isfield(inputs, 'layup')
+                    candidateLayup = inputs.layup;
+                end
+                if isfield(inputs, 'loads')
+                    if isfield(inputs.loads, 'N')
+                        candidateLoads.N = inputs.loads.N;
+                    end
+                    if isfield(inputs.loads, 'M')
+                        candidateLoads.M = inputs.loads.M;
+                    end
+                end
                 result = obj.ActiveModule.run( ...
-                    candidateMaterial, candidateLayup, obj.State.loads, struct());
+                    candidateMaterial, candidateLayup, candidateLoads, inputs);
                 obj.ActiveModule.buildResults(obj.ResultsPanel, result);
                 obj.State.material = candidateMaterial;
                 obj.State.layup = candidateLayup;
+                obj.State.loads = candidateLoads;
                 obj.Results = result;
                 obj.updateSharedSummary();
-                if isempty(result.warnings)
+                if isfield(result, 'warnings') && isempty(result.warnings)
                     obj.setStatus('ABD calculation completed.');
-                else
+                elseif isfield(result, 'warnings')
                     obj.setStatus(strjoin(result.warnings, '  |  '));
+                else
+                    obj.setStatus([obj.ActiveModule.title(), ...
+                        ' calculation completed.']);
                 end
             catch exception
-                obj.State = previousState;
                 result = struct();
                 obj.Results = struct();
                 delete(obj.ResultsPanel.Children);
@@ -155,9 +172,14 @@ classdef CLTPlusApp < handle
             delete(obj.ResultsPanel.Children);
             obj.InputControls = obj.ActiveModule.buildInputs( ...
                 obj.InputsPanel, obj.State, @() obj.run());
+            if isstruct(obj.InputControls) && ...
+                    isfield(obj.InputControls, 'criterion')
+                obj.InputControls.criterion.ValueChangedFcn = ...
+                    @(source, ~) obj.updateCriterionSelection(source.Value);
+            end
             obj.Results = struct();
             obj.updateTheoryText();
-            obj.setStatus(['Ready: ', descriptor.title]);
+            obj.run();
         end
 
         function updateSharedSummary(obj)
@@ -174,7 +196,7 @@ classdef CLTPlusApp < handle
             end
             material = obj.State.material;
             obj.SharedSummary.Text = sprintf( ...
-                'Material: E11 %.4g MPa, E22 %.4g MPa, G12 %.4g MPa, v12 %.4g  |  Layup bottom-to-top: [%s] deg; total thickness %.4g mm; ply thickness %s', ...
+                'Material: E11 %.15g MPa, E22 %.4g MPa, G12 %.4g MPa, v12 %.4g  |  Layup bottom-to-top: [%s] deg; total thickness %.4g mm; ply thickness %s', ...
                 material.E11, material.E22, material.G12, material.v12, ...
                 angles, sum(thicknesses), thicknessSummary);
         end
@@ -199,22 +221,84 @@ classdef CLTPlusApp < handle
                 return
             end
             theory = obj.ActiveModule.theory(obj.Results);
-            qLines = obj.matrixLines(theory.intermediate.Q);
-            qbarLines = cell(size(theory.intermediate.Qbar, 3), 1);
-            for ply = 1:size(theory.intermediate.Qbar, 3)
-                qbarLines{ply} = sprintf('  Ply %d: %s', ply, ...
-                    mat2str(theory.intermediate.Qbar(:, :, ply), 6));
-            end
             lines = vertcat( ...
                 theory.equations(:), ...
                 {'Assumptions:'}, ...
-                strcat('  - ', theory.assumptions(:)), ...
-                {'Q (MPa):'}, ...
-                qLines(:), ...
-                {'Qbar per ply (MPa):'}, ...
-                qbarLines(:), ...
-                {['z coordinates (mm): ', mat2str(theory.intermediate.z_mm, 6)]});
+                strcat('  - ', theory.assumptions(:)));
+            if isfield(theory.intermediate, 'Q')
+                lines = vertcat(lines, {'Q (MPa):'}, ...
+                    obj.matrixLines(theory.intermediate.Q));
+            end
+            if isfield(theory.intermediate, 'Qbar')
+                qbar = theory.intermediate.Qbar;
+                qbarLines = cell(size(qbar, 3), 1);
+                for ply = 1:size(qbar, 3)
+                    qbarLines{ply} = sprintf('  Ply %d: %s', ply, ...
+                        mat2str(qbar(:, :, ply), 6));
+                end
+                lines = vertcat(lines, {'Qbar per ply (MPa):'}, qbarLines(:));
+            end
+            intermediateNames = fieldnames(theory.intermediate);
+            extraNames = intermediateNames(~ismember( ...
+                intermediateNames, {'Q', 'Qbar'}));
+            lines = [lines; cell(numel(extraNames), 1)];
+            lineIndex = numel(lines) - numel(extraNames);
+            for k = 1:numel(extraNames)
+                name = extraNames{k};
+                value = theory.intermediate.(name);
+                lineIndex = lineIndex + 1;
+                if strcmp(name, 'z_mm')
+                    lines{lineIndex, 1} = ['z coordinates (mm): ', ...
+                        mat2str(value, 6)];
+                else
+                    lines{lineIndex, 1} = ...
+                        [name, ': ', obj.intermediateText(value)];
+                end
+            end
             obj.TheoryText.Value = lines;
+        end
+
+        function updateCriterionSelection(obj, criterion)
+            if isempty(fieldnames(obj.Results))
+                return
+            end
+            try
+                obj.Results = obj.ActiveModule.selectCriterion( ...
+                    obj.Results, criterion);
+                obj.ActiveModule.buildResults(obj.ResultsPanel, obj.Results);
+                obj.updateTheoryText();
+            catch exception
+                obj.setStatus(['Selection display error: ', exception.message]);
+            end
+        end
+
+        function text = intermediateText(~, value)
+            if isnumeric(value) || islogical(value)
+                text = mat2str(value, 6);
+            elseif ischar(value)
+                text = value;
+            elseif isstring(value)
+                text = strjoin(cellstr(value(:)), ', ');
+            elseif iscell(value)
+                text = strjoin(string(value(:)).', ', ');
+            elseif isstruct(value) && isscalar(value)
+                names = fieldnames(value);
+                parts = cell(numel(names), 1);
+                for k = 1:numel(names)
+                    part = value.(names{k});
+                    if isnumeric(part) || islogical(part)
+                        partText = mat2str(part, 6);
+                    elseif ischar(part)
+                        partText = part;
+                    else
+                        partText = char(string(part));
+                    end
+                    parts{k} = [names{k}, '=', partText];
+                end
+                text = strjoin(parts, ', ');
+            else
+                text = char(string(value));
+            end
         end
 
         function lines = matrixLines(~, matrix)

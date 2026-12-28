@@ -345,7 +345,13 @@ axesHandle.YDir = 'normal';
 axesHandle.Box = 'on';
 axesHandle.YLabel.String = 'z (mm)';
 hold(axesHandle, 'on');
-colors = lines(max(1, numel(results.angles_deg)));
+materialKeys = repmat({'single-material'}, 1, numel(results.angles_deg));
+colors = stack_ply_colors(materialKeys, results.angles_deg);
+maxLegendEntries = numel(results.angles_deg);
+legendHandles = gobjects(maxLegendEntries, 1);
+legendLabels = cell(maxLegendEntries, 1);
+legendKeys = cell(maxLegendEntries, 1);
+legendCount = 0;
 for ply = 1:numel(results.angles_deg)
     bottom = results.z_mm(ply);
     height = results.thickness_mm(ply);
@@ -358,7 +364,26 @@ for ply = 1:numel(results.angles_deg)
         'HorizontalAlignment', 'center', ...
         'VerticalAlignment', 'middle', ...
         'FontSize', 9);
+    normalizedAngle = mod(results.angles_deg(ply), 180);
+    legendKey = sprintf('%s|%.10g', materialKeys{ply}, normalizedAngle);
+    if ~any(strcmp(legendKeys(1:legendCount), legendKey))
+        legendCount = legendCount + 1;
+        legendKeys{legendCount} = legendKey;
+        legendHandles(legendCount, 1) = plot(axesHandle, NaN, NaN, 's', ...
+            'MarkerFaceColor', colors(ply, :), ...
+            'MarkerEdgeColor', [0.2, 0.2, 0.2], ...
+            'LineStyle', 'none');
+        if normalizedAngle > 90
+            displayAngle = normalizedAngle - 180;
+        else
+            displayAngle = normalizedAngle;
+        end
+        legendLabels{legendCount} = sprintf( ...
+            '%s / %g deg', materialKeys{ply}, displayAngle);
+    end
 end
+legend(axesHandle, legendHandles(1:legendCount), legendLabels(1:legendCount), ...
+    'Location', 'eastoutside', 'Interpreter', 'none');
 xlim(axesHandle, [0, 1]);
 ylim(axesHandle, [results.z_mm(1), results.z_mm(end)]);
 end

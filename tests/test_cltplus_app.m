@@ -7,6 +7,7 @@ testCase.TestData.originalPath = path;
 repoRoot = fileparts(fileparts(mfilename('fullpath')));
 addpath( ...
     fullfile(repoRoot, 'app'), ...
+    fullfile(repoRoot, 'app', 'core'), ...
     fullfile(repoRoot, 'app', 'modules'), ...
     fullfile(repoRoot, 'abd'));
 end
@@ -36,6 +37,12 @@ descriptor = registry(index);
 verifyEqual(testCase, descriptor.title, 'CLT / ABD');
 verifyEqual(testCase, descriptor.courseOrder, 1);
 verifyTrue(testCase, isa(descriptor.constructor(), 'CltAbdModule'));
+
+failureIndex = find(strcmp({registry.id}, 'ply-stress-failure'), 1);
+verifyFalse(testCase, isempty(failureIndex));
+verifyEqual(testCase, registry(failureIndex).courseOrder, 2);
+verifyTrue(testCase, isa( ...
+    registry(failureIndex).constructor(), 'PlyStressFailureModule'));
 end
 
 function testDefaultStateIsValid(testCase)
@@ -138,6 +145,9 @@ app = CLTPlusApp('Visible', 'off');
 cleanup = onCleanup(@() app.close());
 verifyEqual(testCase, app.Figure.Visible, matlab.lang.OnOffSwitchState.off);
 verifyEqual(testCase, app.RootGrid.RowHeight{3}, 0);
+verifyTrue(testCase, isfield(app.Results, 'A'));
+verifySubstring(testCase, app.SharedSummary.Text, 'E11 145000 MPa');
+verifyGreaterThan(testCase, numel(findall(app.ResultsPanel, 'Type', 'legend')), 0);
 app.TheoryToggle.Value = true;
 callback = app.TheoryToggle.ValueChangedFcn;
 callback(app.TheoryToggle, []);
@@ -154,6 +164,111 @@ app.close();
 verifyFalse(testCase, isvalid(app.Figure));
 end
 
+function testPlyFailureModuleRunsAndSelectorUsesCachedResults(testCase)
+app = CLTPlusApp('Visible', 'off');
+cleanup = onCleanup(@() app.close());
+committed = app.State;
+
+app.InputControls.materialFields.E11.Value = 50000;
+app.Navigation.Value = 'ply-stress-failure';
+callback = app.Navigation.ValueChangedFcn;
+callback(app.Navigation, []);
+
+verifyTrue(testCase, isa(app.ActiveModule, 'PlyStressFailureModule'));
+verifyEqual(testCase, app.State, committed);
+verifyEqual(testCase, app.Results.stress.N_N_per_mm, committed.loads.N);
+verifyEqual(testCase, app.InputControls.criterion.Value, 'compare-all');
+verifyFalse(testCase, contains(lower(app.StatusLine.Text), 'error'));
+
+tables = findall(app.ResultsPanel, 'Type', 'uitable');
+verifyEqual(testCase, numel(tables), 1);
+verifyEqual(testCase, tables(1).ColumnName(1:10), { ...
+    'Ply (index bottom-to-top)'; 'Angle (deg)'; 'Surface (physical)'; ...
+    'z (mm)'; 'sigma1 (MPa)'; 'sigma2 (MPa)'; 'tau12 (MPa)'; ...
+    'eps1 (-)'; 'eps2 (-)'; 'gamma12 (-)'});
+verifyEqual(testCase, tables(1).ColumnName(11:14), { ...
+    'FI max stress (-)'; 'FI max strain (-)'; ...
+    'FI Tsai-Hill (-)'; 'FI Hashin-Rotem (-)'});
+verifyEqual(testCase, size(tables(1).Data), [ ...
+    2 * numel(committed.layup.angles_deg), 14]);
+data = tables(1).Data;
+verifyEqual(testCase, data{1, 1}, 1);
+verifyEqual(testCase, data{2, 1}, 1);
+verifyEqual(testCase, data{1, 3}, 'Bottom');
+verifyEqual(testCase, data{2, 3}, 'Top');
+verifyLessThan(testCase, data{1, 4}, data{2, 4});
+verifyTrue(testCase, any(strcmp(app.Results.critical.surface, {'Bottom', 'Top'})));
+verifySubstring(testCase, app.Results.summary_text, ...
+    ['physical ', lower(app.Results.critical.surface), ' surface']);
+verifySubstring(testCase, app.Results.summary_text, 'mode ');
+verifySubstring(testCase, app.Results.summary_text, 'Compare all:');
+
+stressBeforeSelection = app.Results.stress;
+app.InputControls.criterion.Value = 'maximum_stress';
+selectionCallback = app.InputControls.criterion.ValueChangedFcn;
+selectionCallback(app.InputControls.criterion, []);
+verifyEqual(testCase, app.Results.stress, stressBeforeSelection);
+verifyEqual(testCase, app.Results.selected_criterion, 'maximum_stress');
+verifySubstring(testCase, app.Results.summary_text, 'Maximum stress');
+verifyFalse(testCase, contains(lower(app.StatusLine.Text), 'error'));
+
+app.TheoryToggle.Value = true;
+callback = app.TheoryToggle.ValueChangedFcn;
+callback(app.TheoryToggle, []);
+theoryText = strjoin(string(app.TheoryText.Value(:)), newline);
+verifyTrue(testCase, contains(theoryText, 'epsilon_global(z)'));
+verifyTrue(testCase, contains(theoryText, 'eXt=Xt/E11'));
+verifyTrue(testCase, contains(theoryText, 'epsilon0:'));
+verifyTrue(testCase, contains(theoryText, 'kappa0_per_mm:'));
+end
+
+function testFailureLoadsCommitAndTheoryFailureRetention(testCase)
+app = CLTPlusApp('Visible', 'off');
+cleanup = onCleanup(@() app.close());
+app.Navigation.Value = 'ply-stress-failure';
+callback = app.Navigation.ValueChangedFcn;
+callback(app.Navigation, []);
+oldState = app.State;
+
+app.InputControls.loadFields.Nx.Value = -300;
+delete(app.TheoryText);
+result = app.run();
+verifyTrue(testCase, isfield(result, 'stress'));
+verifyEqual(testCase, app.State.loads.N(1), -300);
+verifyEqual(testCase, app.State.loads.N(2:3), oldState.loads.N(2:3));
+verifySubstring(testCase, app.StatusLine.Text, 'Theory display error:');
+verifyGreaterThan(testCase, numel(app.ResultsPanel.Children), 0);
+
+committedAfterSuccess = app.State;
+app.InputControls.loadFields.Nx.Value = Inf;
+result = app.run();
+verifyFalse(testCase, isfield(result, 'stress'));
+verifyEqual(testCase, app.State, committedAfterSuccess);
+verifySubstring(testCase, app.StatusLine.Text, 'finite real N/mm');
+end
+
+function testStackColoursAreStableAndMaterialAware(testCase)
+colors = stack_ply_colors( ...
+    {'carbon', 'carbon', 'glass', 'carbon', 'carbon'}, ...
+    [135, -45, -45, 180, 0]);
+verifyEqual(testCase, colors(1, :), colors(2, :));
+verifyEqual(testCase, colors(4, :), colors(5, :));
+verifyNotEqual(testCase, colors(2, :), colors(3, :));
+
+state = AppState();
+defaultColors = stack_ply_colors( ...
+    repmat({'single-material'}, 1, numel(state.layup.angles_deg)), ...
+    state.layup.angles_deg);
+normalizedAngles = mod(state.layup.angles_deg, 180);
+uniqueAngles = unique(normalizedAngles);
+representatives = zeros(numel(uniqueAngles), 1);
+for k = 1:numel(uniqueAngles)
+    representatives(k) = find(normalizedAngles == uniqueAngles(k), 1);
+end
+verifyEqual(testCase, size(unique(defaultColors(representatives, :), 'rows'), 1), ...
+    numel(uniqueAngles));
+end
+
 function testSharedSummaryShowsTotalAndVariablePlyThickness(testCase)
 app = CLTPlusApp('Visible', 'off');
 cleanup = onCleanup(@() app.close());
@@ -162,6 +277,7 @@ results = app.run();
 
 verifyTrue(testCase, isfield(results, 'A'));
 verifySubstring(testCase, app.SharedSummary.Text, 'total thickness 1.125 mm');
+verifySubstring(testCase, app.SharedSummary.Text, 'E11 145000 MPa');
 verifySubstring(testCase, app.SharedSummary.Text, 'ply thickness [0.25 0.125');
 end
 
