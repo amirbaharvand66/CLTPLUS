@@ -35,7 +35,7 @@ classdef CLTPlusApp < handle
                 'Name', 'CLTPLUS', ...
                 'Visible', visible);
             obj.RootGrid = uigridlayout(obj.Figure, [4, 1]);
-            obj.RootGrid.RowHeight = {48, '1x', 120, 26};
+            obj.RootGrid.RowHeight = {48, '1x', 0, 26};
             obj.RootGrid.ColumnWidth = {'1x'};
             obj.RootGrid.Padding = [8, 8, 8, 8];
             obj.RootGrid.RowSpacing = 6;
@@ -46,14 +46,17 @@ classdef CLTPlusApp < handle
 
         function result = run(obj)
             result = struct();
+            previousState = obj.State;
             try
                 inputs = obj.ActiveModule.readInputs(obj.InputControls);
-                obj.State.material = inputs.material;
-                obj.State.layup = inputs.layup;
+                candidateMaterial = inputs.material;
+                candidateLayup = inputs.layup;
                 result = obj.ActiveModule.run( ...
-                    obj.State.material, obj.State.layup, obj.State.loads, struct());
-                obj.Results = result;
+                    candidateMaterial, candidateLayup, obj.State.loads, struct());
                 obj.ActiveModule.buildResults(obj.ResultsPanel, result);
+                obj.State.material = candidateMaterial;
+                obj.State.layup = candidateLayup;
+                obj.Results = result;
                 obj.updateSharedSummary();
                 obj.updateTheoryText();
                 if isempty(result.warnings)
@@ -62,6 +65,7 @@ classdef CLTPlusApp < handle
                     obj.setStatus(strjoin(result.warnings, '  |  '));
                 end
             catch exception
+                obj.State = previousState;
                 obj.Results = struct();
                 delete(obj.ResultsPanel.Children);
                 obj.setStatus(['Input/calculation error: ', exception.message]);
@@ -156,11 +160,17 @@ classdef CLTPlusApp < handle
             end
             angles = sprintf('%g ', obj.State.layup.angles_deg);
             angles = strtrim(angles);
+            thicknesses = obj.State.layup.thickness_mm;
+            if all(thicknesses == thicknesses(1))
+                thicknessSummary = sprintf('%.4g mm/ply', thicknesses(1));
+            else
+                thicknessSummary = [mat2str(thicknesses, 4), ' mm/ply'];
+            end
             material = obj.State.material;
             obj.SharedSummary.Text = sprintf( ...
-                'Material: E11 %.4g MPa, E22 %.4g MPa, G12 %.4g MPa, v12 %.4g  |  Layup bottom-to-top: [%s] deg; t = %.4g mm/ply', ...
+                'Material: E11 %.4g MPa, E22 %.4g MPa, G12 %.4g MPa, v12 %.4g  |  Layup bottom-to-top: [%s] deg; total thickness %.4g mm; ply thickness %s', ...
                 material.E11, material.E22, material.G12, material.v12, ...
-                angles, obj.State.layup.thickness_mm(1));
+                angles, sum(thicknesses), thicknessSummary);
         end
 
         function toggleTheory(obj)

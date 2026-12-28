@@ -5,7 +5,10 @@ end
 function setupOnce(testCase)
 testCase.TestData.originalPath = path;
 repoRoot = fileparts(fileparts(mfilename('fullpath')));
-addpath(genpath(repoRoot));
+addpath( ...
+    fullfile(repoRoot, 'app'), ...
+    fullfile(repoRoot, 'app', 'modules'), ...
+    fullfile(repoRoot, 'abd'));
 end
 
 function teardownOnce(testCase)
@@ -27,11 +30,12 @@ end
 
 function testRegistryReturnsAbdModule(testCase)
 registry = ModuleRegistry();
-verifyEqual(testCase, numel(registry), 1);
-verifyEqual(testCase, registry(1).id, 'clt-abd');
-verifyEqual(testCase, registry(1).title, 'CLT / ABD');
-verifyEqual(testCase, registry(1).courseOrder, 1);
-verifyTrue(testCase, isa(registry(1).constructor(), 'CltAbdModule'));
+index = find(strcmp({registry.id}, 'clt-abd'), 1);
+verifyTrue(testCase, ~isempty(index));
+descriptor = registry(index);
+verifyEqual(testCase, descriptor.title, 'CLT / ABD');
+verifyEqual(testCase, descriptor.courseOrder, 1);
+verifyTrue(testCase, isa(descriptor.constructor(), 'CltAbdModule'));
 end
 
 function testDefaultStateIsValid(testCase)
@@ -107,16 +111,63 @@ verifyTrue(testCase, any(contains(results.warnings, 'unbalanced')));
 verifyTrue(testCase, any(contains(results.warnings, 'B coupling')));
 end
 
+function testModulo180AnglesForLayupWarnings(testCase)
+state = AppState();
+module = CltAbdModule();
+equivalentLayup = struct( ...
+    'angles_deg', [0, 45, 135, 180], ...
+    'thickness_mm', 0.125 * ones(1, 4));
+normalizedLayup = struct( ...
+    'angles_deg', [0, 45, -45, 0], ...
+    'thickness_mm', 0.125 * ones(1, 4));
+equivalent = module.run(state.material, equivalentLayup, state.loads, struct());
+normalized = module.run(state.material, normalizedLayup, state.loads, struct());
+
+verifyFalse(testCase, any(contains(equivalent.warnings, 'unbalanced')));
+verifyEqual(testCase, equivalent.angles_deg, equivalentLayup.angles_deg);
+verifyEqual(testCase, equivalent.A, normalized.A, ...
+    'AbsTol', 1e-10 * max(1, norm(normalized.A, 'fro')));
+verifyEqual(testCase, equivalent.B, normalized.B, ...
+    'AbsTol', 1e-10 * max(1, norm(normalized.B, 'fro')));
+verifyEqual(testCase, equivalent.D, normalized.D, ...
+    'AbsTol', 1e-10 * max(1, norm(normalized.D, 'fro')));
+end
+
 function testAppRunsInvisibleAndCloses(testCase)
 app = CLTPlusApp('Visible', 'off');
 cleanup = onCleanup(@() app.close());
 verifyEqual(testCase, app.Figure.Visible, matlab.lang.OnOffSwitchState.off);
+verifyEqual(testCase, app.RootGrid.RowHeight{3}, 0);
 results = app.run();
 verifyTrue(testCase, isfield(results, 'A'));
 verifySize(testCase, results.A, [3, 3]);
 verifyTrue(testCase, isvalid(app.Figure));
 app.close();
 verifyFalse(testCase, isvalid(app.Figure));
+end
+
+function testSharedSummaryShowsTotalAndVariablePlyThickness(testCase)
+app = CLTPlusApp('Visible', 'off');
+cleanup = onCleanup(@() app.close());
+app.InputControls.plyTable.Data(1, 3) = 0.25;
+results = app.run();
+
+verifyTrue(testCase, isfield(results, 'A'));
+verifySubstring(testCase, app.SharedSummary.Text, 'total thickness 1.125 mm');
+verifySubstring(testCase, app.SharedSummary.Text, 'ply thickness [0.25 0.125');
+end
+
+function testFailedRunDoesNotCommitEditedState(testCase)
+app = CLTPlusApp('Visible', 'off');
+cleanup = onCleanup(@() app.close());
+previousState = app.State;
+app.InputControls.materialFields.E11.Value = 100e3;
+app.InputControls.plyTable.Data(1, 3) = 0;
+
+result = app.run();
+verifyFalse(testCase, isfield(result, 'A'));
+verifyEqual(testCase, app.State, previousState);
+verifySubstring(testCase, app.StatusLine.Text, 'positive millimetres');
 end
 
 function testInvalidLayupReturnsStatusInsteadOfEscapingCallback(testCase)

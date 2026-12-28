@@ -1,6 +1,9 @@
 function app = launchCLTPlus(varargin)
 %LAUNCHCLTPLUS Add project paths and launch the CLTPLUS teaching app.
 repoRoot = fileparts(fileparts(mfilename('fullpath')));
-addpath(genpath(repoRoot));
+addpath( ...
+    fullfile(repoRoot, 'app'), ...
+    fullfile(repoRoot, 'app', 'modules'), ...
+    fullfile(repoRoot, 'abd'));
 app = CLTPlusApp(varargin{:});
 end

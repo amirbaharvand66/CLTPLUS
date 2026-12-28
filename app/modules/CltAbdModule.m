@@ -259,12 +259,14 @@ end
 
 function warnings = objWarnings(theta, thickness, A, B, relativeTolerance, angleTolerance)
 warnings = {};
+normalizedTheta = mod(theta + 90, 180) - 90;
+normalizedTheta(abs(normalizedTheta) <= angleTolerance) = 0;
 nPlies = numel(theta);
 totalThickness = sum(thickness);
 isSymmetric = true;
 for ply = 1:floor(nPlies / 2)
     mirror = nPlies + 1 - ply;
-    angleMatch = abs(theta(ply) - theta(mirror)) <= angleTolerance;
+    angleMatch = abs(normalizedTheta(ply) - normalizedTheta(mirror)) <= angleTolerance;
     thicknessMatch = abs(thickness(ply) - thickness(mirror)) <= ...
         relativeTolerance * max(abs(thickness(ply)), abs(thickness(mirror)));
     if ~(angleMatch && thicknessMatch)
@@ -278,15 +280,17 @@ if ~isSymmetric
         angleTolerance, relativeTolerance);
 end
 
-angleMagnitudes = unique(abs(theta));
+angleMagnitudes = unique(abs(normalizedTheta));
 isBalanced = true;
 for k = 1:numel(angleMagnitudes)
     magnitude = angleMagnitudes(k);
     if magnitude <= angleTolerance || abs(magnitude - 90) <= angleTolerance
         continue
     end
-    positive = sum(thickness(theta > 0 & abs(abs(theta) - magnitude) <= angleTolerance));
-    negative = sum(thickness(theta < 0 & abs(abs(theta) - magnitude) <= angleTolerance));
+    positive = sum(thickness(normalizedTheta > 0 & ...
+        abs(abs(normalizedTheta) - magnitude) <= angleTolerance));
+    negative = sum(thickness(normalizedTheta < 0 & ...
+        abs(abs(normalizedTheta) - magnitude) <= angleTolerance));
     if abs(positive - negative) > relativeTolerance * max(positive, negative)
         isBalanced = false;
         break
