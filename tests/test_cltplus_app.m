@@ -147,6 +147,18 @@ verifyEqual(testCase, app.Figure.Visible, matlab.lang.OnOffSwitchState.off);
 verifyEqual(testCase, app.RootGrid.RowHeight{3}, 0);
 verifyTrue(testCase, isfield(app.Results, 'A'));
 verifySubstring(testCase, app.SharedSummary.Text, 'E11 145000 MPa');
+verifyEqual(testCase, app.InputControls.plyTable.ColumnName, { ...
+    'Ply'; sprintf('Angle\n(deg)'); sprintf('Thickness\n(mm)')});
+verifyEqual(testCase, app.InputControls.plyTable.ColumnWidth, ...
+    {'1x', '2x', '3x'});
+verifyEmpty(testCase, app.InputControls.plyTable.RowName);
+verifyEqual(testCase, app.InputControls.plyTable.ColumnEditable, ...
+    [false, true, true]);
+verifyEqual(testCase, app.InputControls.plyTable.ColumnFormat, ...
+    {'numeric', 'numeric', 'numeric'});
+plyButtons = findall(app.InputsPanel, 'Type', 'uibutton');
+verifyTrue(testCase, any(strcmp({plyButtons.Text}, 'Add ply')));
+verifyTrue(testCase, any(strcmp({plyButtons.Text}, 'Remove ply')));
 verifyEqual(testCase, app.InputControls.materialFields.E11.ValueDisplayFormat, ...
     '%.15g');
 legends = findall(app.ResultsPanel, 'Type', 'legend');
@@ -173,6 +185,14 @@ end
 function testPlyFailureModuleRunsAndSelectorUsesCachedResults(testCase)
 app = CLTPlusApp('Visible', 'off');
 cleanup = onCleanup(@() app.close());
+windowY = app.Figure.Position(2);
+% R2022a computes uigridlayout child bounds after a render; keep it offscreen.
+app.Figure.Position = [-10000, windowY, 1280, 800];
+app.Figure.Visible = 'on';
+app.Figure.Position = [-10000, windowY, 1279, 799];
+drawnow;
+app.Figure.Position = [-10000, windowY, 1280, 800];
+drawnow;
 committed = app.State;
 
 app.InputControls.materialFields.E11.Value = 50000;
@@ -195,23 +215,50 @@ verifySubstring(testCase, app.Results.summary_text, ...
 verifySubstring(testCase, app.Results.summary_text, ...
     'governing mode: interactive criterion (no single mode)');
 
+app.Figure.Position = [-10000, windowY, 1279, 799];
+drawnow;
+app.Figure.Position = [-10000, windowY, 1280, 800];
+drawnow;
 tables = findall(app.ResultsPanel, 'Type', 'uitable');
 verifyEqual(testCase, numel(tables), 1);
 verifyEqual(testCase, tables(1).ColumnName(1:10), { ...
-    'Ply (index bottom-to-top)'; 'Angle (deg)'; 'Surface (physical)'; ...
-    'z (mm)'; 'sigma1 (MPa)'; 'sigma2 (MPa)'; 'tau12 (MPa)'; ...
-    'eps1 (-)'; 'eps2 (-)'; 'gamma12 (-)'});
+    'Ply'; sprintf('Angle\n(deg)'); 'Surface'; sprintf('z\n(mm)'); ...
+    sprintf('σ1\n(MPa)'); sprintf('σ2\n(MPa)'); ...
+    sprintf('τ12\n(MPa)'); sprintf('ε1\n(-)'); ...
+    sprintf('ε2\n(-)'); sprintf('γ12\n(-)')});
 verifyEqual(testCase, tables(1).ColumnName(11:14), { ...
-    'FI max stress (-)'; 'FI max strain (-)'; ...
-    'FI Tsai-Hill (-)'; 'FI Hashin-Rotem (-)'});
+    sprintf('FI max\nstress (-)'); sprintf('FI max\nstrain (-)'); ...
+    sprintf('FI Tsai-\nHill (-)'); sprintf('FI Hashin\n(-)')});
+expectedColumnWidths = {'2x', '2x', '3x', '2x', '2x', '2x', '2x', ...
+    '2x', '2x', '2x', '3x', '3x', '3x', '3x'};
+verifyEqual(testCase, tables(1).ColumnWidth, expectedColumnWidths);
+verifyEmpty(testCase, tables(1).RowName);
+verifyEqual(testCase, tables(1).ColumnFormat, repmat({'char'}, 1, 14));
+tablePosition = getpixelposition(tables(1), true);
+resultsPanelPosition = getpixelposition(app.ResultsPanel, true);
+verifyGreaterThanOrEqual(testCase, tablePosition(3), ...
+    resultsPanelPosition(3) - 20);
+styleConfigurations = tables(1).StyleConfigurations;
+cellStyle = find(strcmp(cellstr(styleConfigurations.Target), 'cell'), 1);
+verifyNotEmpty(testCase, cellStyle);
+verifyEqual(testCase, styleConfigurations.TargetIndex{cellStyle}, ...
+    [app.Results.critical.sample_index, 13]);
+criticalStyle = styleConfigurations.Style(cellStyle);
+verifyEqual(testCase, criticalStyle.BackgroundColor, [1, 0.88, 0.58]);
+verifyEqual(testCase, criticalStyle.FontWeight, 'bold');
 verifyEqual(testCase, size(tables(1).Data), [ ...
     2 * numel(committed.layup.angles_deg), 14]);
 data = tables(1).Data;
-verifyEqual(testCase, data{1, 1}, 1);
-verifyEqual(testCase, data{2, 1}, 1);
+verifyEqual(testCase, data{1, 1}, '1');
+verifyEqual(testCase, data{1, 2}, '0.0');
+verifyEqual(testCase, data{1, 4}, '-0.500');
+verifyEqual(testCase, data{1, 5}, '-707.96');
+verifyTrue(testCase, ~isempty(regexp(data{1, 8}, '^-?\d+\.\d{5}$', 'once')));
+verifyTrue(testCase, ~isempty(regexp(data{1, 11}, '^-?\d+\.\d{4}$', 'once')));
+verifyEqual(testCase, data{2, 1}, '1');
 verifyEqual(testCase, data{1, 3}, 'Bottom');
 verifyEqual(testCase, data{2, 3}, 'Top');
-verifyLessThan(testCase, data{1, 4}, data{2, 4});
+verifyLessThan(testCase, str2double(data{1, 4}), str2double(data{2, 4}));
 verifyTrue(testCase, any(strcmp(app.Results.critical.surface, {'Bottom', 'Top'})));
 verifySubstring(testCase, app.Results.summary_text, ...
     ['physical ', lower(app.Results.critical.surface), ' surface']);
@@ -229,6 +276,12 @@ verifyEqual(testCase, app.Results.selected_criterion, 'maximum_stress');
     app.Results.criteria.maximum_stress.reserve_factor);
 verifyEqual(testCase, app.Results.critical.sample_index, expectedCriticalSample);
 verifyNotEmpty(testCase, app.Results.critical.mode);
+tables = findall(app.ResultsPanel, 'Type', 'uitable');
+styleConfigurations = tables(1).StyleConfigurations;
+cellStyle = find(strcmp(cellstr(styleConfigurations.Target), 'cell'), 1);
+verifyNotEmpty(testCase, cellStyle);
+verifyEqual(testCase, styleConfigurations.TargetIndex{cellStyle}, ...
+    [expectedCriticalSample, 11]);
 verifyLessThan(testCase, app.Results.critical.failure_index, 1);
 verifySubstring(testCase, app.Results.summary_text, 'Maximum stress');
 verifySubstring(testCase, app.Results.summary_text, ...
@@ -246,6 +299,57 @@ verifyTrue(testCase, contains(theoryText, 'epsilon0:'));
 verifyTrue(testCase, contains(theoryText, 'kappa0_per_mm:'));
 verifyTrue(testCase, contains(theoryText, ...
     'raw FI values are not comparable'));
+app.Figure.Position = [-10000, windowY, 1600, 1000];
+drawnow;
+maximizedTablePosition = getpixelposition(tables(1), true);
+maximizedResultsPosition = getpixelposition(app.ResultsPanel, true);
+verifyGreaterThanOrEqual(testCase, maximizedTablePosition(3), ...
+    maximizedResultsPosition(3) - 20);
+verifyEqual(testCase, tables(1).ColumnWidth, expectedColumnWidths);
+end
+
+function testResponsiveLayoutAtMinimumAndLargerSize(testCase)
+app = CLTPlusApp('Visible', 'off');
+cleanup = onCleanup(@() app.close());
+windowY = app.Figure.Position(2);
+app.Figure.Position = [-10000, windowY, 1023, 639];
+app.Figure.Visible = 'on';
+drawnow;
+app.Figure.Position = [-10000, windowY, 1024, 640];
+drawnow;
+app.TheoryToggle.Value = true;
+callback = app.TheoryToggle.ValueChangedFcn;
+callback(app.TheoryToggle, []);
+sizes = [1024, 640; 1600, 1000];
+
+for k = 1:size(sizes, 1)
+    app.Figure.Position = [-10000, windowY, sizes(k, :)];
+    result = app.run();
+    app.Figure.Position = [-10000, windowY, sizes(k, :) - 1];
+    drawnow;
+    app.Figure.Position = [-10000, windowY, sizes(k, :)];
+    drawnow;
+
+    verifyTrue(testCase, isfield(result, 'A'));
+    resultsPosition = getpixelposition(app.ResultsPanel, true);
+    theoryPanelPosition = getpixelposition(app.TheoryPanel, true);
+    theoryTextPosition = getpixelposition(app.TheoryText, true);
+    verifyTrue(testCase, all(resultsPosition(3:4) > 0));
+    verifyTrue(testCase, all(theoryPanelPosition(3:4) > 0));
+    verifyTrue(testCase, all(theoryTextPosition(3:4) > 0));
+    verifyEqual(testCase, app.TheoryPanel.Visible, ...
+        matlab.lang.OnOffSwitchState.on);
+
+    axesHandles = findall(app.ResultsPanel, 'Type', 'axes');
+    verifyGreaterThan(testCase, numel(axesHandles), 0);
+    axesPosition = getpixelposition(axesHandles(1), true);
+    verifyTrue(testCase, all(axesPosition(3:4) > 0));
+    warningLabels = findall(app.ResultsPanel, 'Type', 'uilabel');
+    verifyGreaterThan(testCase, numel(warningLabels), 0);
+    warningPosition = getpixelposition(warningLabels(1), true);
+    verifyTrue(testCase, all(warningPosition(3:4) > 0));
+    verifyFalse(testCase, contains(lower(app.StatusLine.Text), 'error'));
+end
 end
 
 function testCompareAllUsesReserveFactorAcrossLinearAndQuadraticCriteria(testCase)

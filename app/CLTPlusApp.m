@@ -31,8 +31,15 @@ classdef CLTPlusApp < handle
             obj.Registry = obj.Registry(order);
             obj.Results = struct();
 
+            monitorPositions = get(groot, 'MonitorPositions');
+            screen = monitorPositions(1, :);
+            windowSize = min([1280, 800], screen(3:4));
+            windowPosition = [ ...
+                screen(1:2) + (screen(3:4) - windowSize) / 2, windowSize];
             obj.Figure = uifigure( ...
                 'Name', 'CLTPLUS', ...
+                'Position', windowPosition, ...
+                'Resize', 'on', ...
                 'Visible', visible);
             obj.RootGrid = uigridlayout(obj.Figure, [4, 1]);
             obj.RootGrid.RowHeight = {48, '1x', 0, 26};
@@ -41,6 +48,7 @@ classdef CLTPlusApp < handle
             obj.RootGrid.RowSpacing = 6;
 
             obj.buildShell();
+            drawnow;
             obj.selectModule(obj.Registry(1).id);
         end
 
@@ -67,6 +75,7 @@ classdef CLTPlusApp < handle
                 result = obj.ActiveModule.run( ...
                     candidateMaterial, candidateLayup, candidateLoads, inputs);
                 obj.ActiveModule.buildResults(obj.ResultsPanel, result);
+                obj.refreshPanelLayouts(obj.ResultsPanel);
                 obj.State.material = candidateMaterial;
                 obj.State.layup = candidateLayup;
                 obj.State.loads = candidateLoads;
@@ -121,7 +130,7 @@ classdef CLTPlusApp < handle
 
             main = uigridlayout(obj.RootGrid, [1, 3]);
             main.Layout.Row = 2;
-            main.ColumnWidth = {170, '1x', '1x'};
+            main.ColumnWidth = {150, 220, '1x'};
             main.RowHeight = {'1x'};
             main.ColumnSpacing = 8;
             main.Padding = [0, 0, 0, 0];
@@ -172,6 +181,7 @@ classdef CLTPlusApp < handle
             delete(obj.ResultsPanel.Children);
             obj.InputControls = obj.ActiveModule.buildInputs( ...
                 obj.InputsPanel, obj.State, @() obj.run());
+            obj.refreshPanelLayouts(obj.InputsPanel);
             if isstruct(obj.InputControls) && ...
                     isfield(obj.InputControls, 'criterion')
                 obj.InputControls.criterion.ValueChangedFcn = ...
@@ -206,13 +216,18 @@ classdef CLTPlusApp < handle
             rowHeight = obj.RootGrid.RowHeight;
             if isVisible
                 obj.TheoryPanel.Visible = 'on';
-                rowHeight{3} = 120;
+                rowHeight{2} = '3x';
+                rowHeight{3} = '1x';
             else
                 obj.TheoryPanel.Visible = 'off';
+                rowHeight{2} = '1x';
                 rowHeight{3} = 0;
             end
             obj.RootGrid.RowHeight = rowHeight;
             obj.updateTheoryText();
+            if isVisible
+                obj.refreshPanelLayouts(obj.TheoryPanel);
+            end
         end
 
         function updateTheoryText(obj)
@@ -266,6 +281,7 @@ classdef CLTPlusApp < handle
                 obj.Results = obj.ActiveModule.selectCriterion( ...
                     obj.Results, criterion);
                 obj.ActiveModule.buildResults(obj.ResultsPanel, obj.Results);
+                obj.refreshPanelLayouts(obj.ResultsPanel);
                 obj.updateTheoryText();
             catch exception
                 obj.setStatus(['Selection display error: ', exception.message]);
@@ -305,6 +321,29 @@ classdef CLTPlusApp < handle
             lines = cell(size(matrix, 1), 1);
             for row = 1:size(matrix, 1)
                 lines{row} = ['  ', mat2str(matrix(row, :), 6)];
+            end
+        end
+
+        function refreshPanelLayouts(~, panel)
+            % R2022a defers nested grid and table sizing after dynamic rebuilds.
+            for pass = 1:2
+                panel.AutoResizeChildren = 'off';
+                panel.AutoResizeChildren = 'on';
+                nestedPanels = findall(panel, 'Type', 'uipanel');
+                for k = 1:numel(nestedPanels)
+                    nestedPanels(k).AutoResizeChildren = 'off';
+                    nestedPanels(k).AutoResizeChildren = 'on';
+                end
+                drawnow;
+
+                tables = findall(panel, 'Type', 'uitable');
+                for k = 1:numel(tables)
+                    editable = tables(k).ColumnEditable;
+                    tables(k).ColumnEditable = ...
+                        true(1, numel(tables(k).ColumnName));
+                    tables(k).ColumnEditable = editable;
+                end
+                drawnow;
             end
         end
 
