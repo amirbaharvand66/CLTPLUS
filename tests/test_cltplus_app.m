@@ -211,15 +211,21 @@ tables = findall(app.ResultsPanel, 'Type', 'uitable');
 verifyEqual(testCase, numel(tables), 1);
 verifyEqual(testCase, tables(1).ColumnName(1:10), { ...
     'Ply'; sprintf('Angle\n(deg)'); 'Surface'; sprintf('z\n(mm)'); ...
-    sprintf('Sigma1\n(MPa)'); sprintf('Sigma2\n(MPa)'); ...
-    sprintf('Tau12\n(MPa)'); sprintf('Epsilon1\n(-)'); ...
-    sprintf('Epsilon2\n(-)'); sprintf('Gamma12\n(-)')});
+    sprintf('σ1\n(MPa)'); sprintf('σ2\n(MPa)'); ...
+    sprintf('τ12\n(MPa)'); sprintf('ε1\n(-)'); ...
+    sprintf('ε2\n(-)'); sprintf('γ12\n(-)')});
 verifyEqual(testCase, tables(1).ColumnName(11:14), { ...
     sprintf('FI max\nstress (-)'); sprintf('FI max\nstrain (-)'); ...
-    sprintf('FI Tsai-Hill\n(-)'); sprintf('FI Hashin\n(-)')});
+    sprintf('FI Tsai-\nHill (-)'); sprintf('FI Hashin\n(-)')});
+expectedColumnWidths = {'2x', '2x', '3x', '2x', '2x', '2x', '2x', ...
+    '2x', '2x', '2x', '3x', '3x', '3x', '3x'};
+verifyEqual(testCase, tables(1).ColumnWidth, expectedColumnWidths);
+verifyEmpty(testCase, tables(1).RowName);
+verifyEqual(testCase, tables(1).ColumnFormat, repmat({'char'}, 1, 14));
 tablePosition = getpixelposition(tables(1), true);
-verifyLessThanOrEqual(testCase, sum(cell2mat(tables(1).ColumnWidth)), ...
-    tablePosition(3));
+resultsPanelPosition = getpixelposition(app.ResultsPanel, true);
+verifyGreaterThanOrEqual(testCase, tablePosition(3), ...
+    resultsPanelPosition(3) - 20);
 styleConfigurations = tables(1).StyleConfigurations;
 cellStyle = find(strcmp(cellstr(styleConfigurations.Target), 'cell'), 1);
 verifyNotEmpty(testCase, cellStyle);
@@ -231,11 +237,16 @@ verifyEqual(testCase, criticalStyle.FontWeight, 'bold');
 verifyEqual(testCase, size(tables(1).Data), [ ...
     2 * numel(committed.layup.angles_deg), 14]);
 data = tables(1).Data;
-verifyEqual(testCase, data{1, 1}, 1);
-verifyEqual(testCase, data{2, 1}, 1);
+verifyEqual(testCase, data{1, 1}, '1');
+verifyEqual(testCase, data{1, 2}, '0.0');
+verifyEqual(testCase, data{1, 4}, '-0.500');
+verifyEqual(testCase, data{1, 5}, '-707.96');
+verifyTrue(testCase, ~isempty(regexp(data{1, 8}, '^-?\d+\.\d{5}$', 'once')));
+verifyTrue(testCase, ~isempty(regexp(data{1, 11}, '^-?\d+\.\d{4}$', 'once')));
+verifyEqual(testCase, data{2, 1}, '1');
 verifyEqual(testCase, data{1, 3}, 'Bottom');
 verifyEqual(testCase, data{2, 3}, 'Top');
-verifyLessThan(testCase, data{1, 4}, data{2, 4});
+verifyLessThan(testCase, str2double(data{1, 4}), str2double(data{2, 4}));
 verifyTrue(testCase, any(strcmp(app.Results.critical.surface, {'Bottom', 'Top'})));
 verifySubstring(testCase, app.Results.summary_text, ...
     ['physical ', lower(app.Results.critical.surface), ' surface']);
@@ -276,6 +287,13 @@ verifyTrue(testCase, contains(theoryText, 'epsilon0:'));
 verifyTrue(testCase, contains(theoryText, 'kappa0_per_mm:'));
 verifyTrue(testCase, contains(theoryText, ...
     'raw FI values are not comparable'));
+app.Figure.Position = [-10000, windowY, 1600, 1000];
+drawnow;
+maximizedTablePosition = getpixelposition(tables(1), true);
+maximizedResultsPosition = getpixelposition(app.ResultsPanel, true);
+verifyGreaterThanOrEqual(testCase, maximizedTablePosition(3), ...
+    maximizedResultsPosition(3) - 20);
+verifyEqual(testCase, tables(1).ColumnWidth, expectedColumnWidths);
 end
 
 function testResponsiveLayoutAtMinimumAndLargerSize(testCase)

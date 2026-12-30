@@ -130,7 +130,7 @@ classdef CLTPlusApp < handle
 
             main = uigridlayout(obj.RootGrid, [1, 3]);
             main.Layout.Row = 2;
-            main.ColumnWidth = {150, 280, '1x'};
+            main.ColumnWidth = {150, 220, '1x'};
             main.RowHeight = {'1x'};
             main.ColumnSpacing = 8;
             main.Padding = [0, 0, 0, 0];
