@@ -147,6 +147,18 @@ verifyEqual(testCase, app.Figure.Visible, matlab.lang.OnOffSwitchState.off);
 verifyEqual(testCase, app.RootGrid.RowHeight{3}, 0);
 verifyTrue(testCase, isfield(app.Results, 'A'));
 verifySubstring(testCase, app.SharedSummary.Text, 'E11 145000 MPa');
+verifyEqual(testCase, app.InputControls.plyTable.ColumnName, { ...
+    'Ply'; sprintf('Angle\n(deg)'); sprintf('Thickness\n(mm)')});
+verifyEqual(testCase, app.InputControls.plyTable.ColumnWidth, ...
+    {'1x', '2x', '3x'});
+verifyEmpty(testCase, app.InputControls.plyTable.RowName);
+verifyEqual(testCase, app.InputControls.plyTable.ColumnEditable, ...
+    [false, true, true]);
+verifyEqual(testCase, app.InputControls.plyTable.ColumnFormat, ...
+    {'numeric', 'numeric', 'numeric'});
+plyButtons = findall(app.InputsPanel, 'Type', 'uibutton');
+verifyTrue(testCase, any(strcmp({plyButtons.Text}, 'Add ply')));
+verifyTrue(testCase, any(strcmp({plyButtons.Text}, 'Remove ply')));
 verifyEqual(testCase, app.InputControls.materialFields.E11.ValueDisplayFormat, ...
     '%.15g');
 legends = findall(app.ResultsPanel, 'Type', 'legend');
