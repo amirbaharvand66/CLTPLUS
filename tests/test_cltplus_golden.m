@@ -10,6 +10,7 @@ addpath( ...
     fullfile(repoRoot, 'app'), ...
     fullfile(repoRoot, 'app', 'core'), ...
     fullfile(repoRoot, 'app', 'modules'), ...
+    fullfile(repoRoot, 'micro_mech_prop'), ...
     fullfile(repoRoot, 'failure_criteria'), ...
     fullfile(repoRoot, 'moduli'), ...
     fullfile(repoRoot, 'modules'));
@@ -30,6 +31,91 @@ figuresAfter = findall(groot, 'Type', 'figure');
 newFigures = setdiff(figuresAfter, testCase.TestData.figuresBefore);
 delete(newFigures(isgraphics(newFigures)));
 set(groot, 'DefaultFigureVisible', testCase.TestData.figureVisibility);
+end
+
+function testMicromechanicsMatchesLegacyAndHandAnchors(testCase)
+state = AppState();
+inputs = state.moduleInputs.micromechanics;
+inputs.method = 'ROM';
+results = micromechanics_core(inputs);
+verifyLegacyMicromechanics(testCase, inputs, 'ROM', results.ROM);
+verifyLegacyMicromechanics(testCase, inputs, 'HT', results.HT);
+
+verifyEqual(testCase, results.ROM.E11_MPa, 145603.75, 'AbsTol', 0.01);
+verifyEqual(testCase, results.ROM.E22_MPa, 7636.53, 'AbsTol', 0.01);
+verifyEqual(testCase, results.ROM.G12_MPa, 3759.41, 'AbsTol', 0.01);
+verifyEqual(testCase, results.ROM.v12_dimensionless, ...
+    0.258125, 'AbsTol', 1e-12);
+verifyEqual(testCase, results.ROM.rho_tonne_per_mm3 * 1e9, ...
+    1.5885, 'AbsTol', 1e-12);
+verifyEqual(testCase, results.HT.E22_MPa, 8721.87, 'AbsTol', 0.01);
+verifyEqual(testCase, results.HT.G12_MPa, 5396.57, 'AbsTol', 0.01);
+end
+
+function testMicromechanicsVolumeFractionEndpoints(testCase)
+state = AppState();
+inputs = state.moduleInputs.micromechanics;
+resinG = inputs.resin.E_MPa / ...
+    (2 * (1 + inputs.resin.nu_dimensionless));
+for vf = [0, 1]
+    inputs.Vf_fraction = vf;
+    results = micromechanics_core(inputs);
+    if vf == 0
+        expected = [ ...
+            inputs.resin.rho_tonne_per_mm3, ...
+            inputs.resin.E_MPa, inputs.resin.E_MPa, ...
+            resinG, inputs.resin.nu_dimensionless];
+    else
+        expected = [ ...
+            inputs.fiber.rho_tonne_per_mm3, ...
+            inputs.fiber.El_MPa, inputs.fiber.Et_MPa, ...
+            inputs.fiber.G_MPa, inputs.fiber.nu_dimensionless];
+    end
+    verifyMicromechanicsEndpoint(testCase, results.ROM, expected);
+    verifyMicromechanicsEndpoint(testCase, results.HT, expected);
+end
+end
+
+function testMicromechanicsRejectsInvalidInputs(testCase)
+state = AppState();
+inputs = state.moduleInputs.micromechanics;
+invalidInputs = cell(0, 1);
+candidate = inputs;
+candidate.Vf_fraction = -0.01;
+invalidInputs{end + 1} = candidate;
+candidate = inputs;
+candidate.Vf_fraction = 1.01;
+invalidInputs{end + 1} = candidate;
+candidate = inputs;
+candidate.fiber.El_MPa = 0;
+invalidInputs{end + 1} = candidate;
+candidate = inputs;
+candidate.fiber.G_MPa = Inf;
+invalidInputs{end + 1} = candidate;
+candidate = inputs;
+candidate.resin.E_MPa = 0;
+invalidInputs{end + 1} = candidate;
+candidate = inputs;
+candidate.fiber.rho_tonne_per_mm3 = 0;
+invalidInputs{end + 1} = candidate;
+candidate = inputs;
+candidate.resin.rho_tonne_per_mm3 = 0;
+invalidInputs{end + 1} = candidate;
+candidate = inputs;
+candidate.xi_dimensionless = 0;
+invalidInputs{end + 1} = candidate;
+candidate = inputs;
+candidate.fiber.nu_dimensionless = -1;
+invalidInputs{end + 1} = candidate;
+candidate = inputs;
+candidate.resin.nu_dimensionless = 0.5001;
+invalidInputs{end + 1} = candidate;
+candidate = inputs;
+candidate.method = 'invalid';
+invalidInputs{end + 1} = candidate;
+for k = 1:numel(invalidInputs)
+    verifyMicromechanicsInputRejected(testCase, invalidInputs{k});
+end
 end
 
 function testABDBaselinesAndAnalyticalInvariants(testCase)
@@ -468,6 +554,44 @@ if isQuasiIsotropic
     verifyLessThanOrEqual(testCase, ...
         abs(A(3, 3) - (A(1, 1) - A(1, 2)) / 2), relTol * scaleA);
 end
+end
+
+function verifyLegacyMicromechanics(testCase, inputs, method, actual)
+% Captured current-output baseline from the untouched legacy calculator.
+micro.fiber = struct( ...
+    'rho', inputs.fiber.rho_tonne_per_mm3, ...
+    'El', inputs.fiber.El_MPa, ...
+    'Et', inputs.fiber.Et_MPa, ...
+    'G', inputs.fiber.G_MPa, ...
+    'nu', inputs.fiber.nu_dimensionless, ...
+    'Vf', inputs.Vf_fraction);
+micro.resin = struct( ...
+    'rho', inputs.resin.rho_tonne_per_mm3, ...
+    'E', inputs.resin.E_MPa, ...
+    'G', inputs.resin.E_MPa / ...
+        (2 * (1 + inputs.resin.nu_dimensionless)), ...
+    'nu', inputs.resin.nu_dimensionless);
+micro.ht = struct('xi', inputs.xi_dimensionless);
+[rho, E11, E22, G12, v12] = micro_mech_cal(micro, method);
+expected = [rho, E11, E22, G12, v12];
+actualValues = [ ...
+    actual.rho_tonne_per_mm3, actual.E11_MPa, actual.E22_MPa, ...
+    actual.G12_MPa, actual.v12_dimensionless];
+tolerance = 1e-12 .* max(abs(expected), 1e-12);
+verifyLessThanOrEqual(testCase, abs(actualValues - expected), tolerance);
+end
+
+function verifyMicromechanicsEndpoint(testCase, actual, expected)
+actualValues = [ ...
+    actual.rho_tonne_per_mm3, actual.E11_MPa, actual.E22_MPa, ...
+    actual.G12_MPa, actual.v12_dimensionless];
+tolerance = 1e-12 .* max(abs(expected), 1e-12);
+verifyLessThanOrEqual(testCase, abs(actualValues - expected), tolerance);
+end
+
+function verifyMicromechanicsInputRejected(testCase, inputs)
+verifyError(testCase, @() micromechanics_core(inputs), ...
+    'CLTPlus:InvalidMicromechanicsInput');
 end
 
 function material = makeMaterial(theta, id)

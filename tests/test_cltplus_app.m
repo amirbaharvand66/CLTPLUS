@@ -9,6 +9,7 @@ addpath( ...
     fullfile(repoRoot, 'app'), ...
     fullfile(repoRoot, 'app', 'core'), ...
     fullfile(repoRoot, 'app', 'modules'), ...
+    fullfile(repoRoot, 'micro_mech_prop'), ...
     fullfile(repoRoot, 'abd'));
 end
 
@@ -29,20 +30,27 @@ delete(newFigures(isgraphics(newFigures)));
 set(groot, 'DefaultFigureVisible', testCase.TestData.figureVisibility);
 end
 
-function testRegistryReturnsAbdModule(testCase)
+function testRegistryOrdersMicromechanicsBeforeAbdAndFailure(testCase)
 registry = ModuleRegistry();
-index = find(strcmp({registry.id}, 'clt-abd'), 1);
-verifyTrue(testCase, ~isempty(index));
-descriptor = registry(index);
-verifyEqual(testCase, descriptor.title, 'CLT / ABD');
-verifyEqual(testCase, descriptor.courseOrder, 1);
-verifyTrue(testCase, isa(descriptor.constructor(), 'CltAbdModule'));
+micromechanicsIndex = find(strcmp({registry.id}, 'micromechanics'), 1);
+verifyEqual(testCase, registry(micromechanicsIndex).courseOrder, 1);
+verifyTrue(testCase, isa( ...
+    registry(micromechanicsIndex).constructor(), 'MicromechanicsModule'));
+
+abdIndex = find(strcmp({registry.id}, 'clt-abd'), 1);
+verifyTrue(testCase, ~isempty(abdIndex));
+verifyEqual(testCase, registry(abdIndex).title, 'CLT / ABD');
+verifyEqual(testCase, registry(abdIndex).courseOrder, 2);
+verifyTrue(testCase, isa(registry(abdIndex).constructor(), 'CltAbdModule'));
 
 failureIndex = find(strcmp({registry.id}, 'ply-stress-failure'), 1);
 verifyFalse(testCase, isempty(failureIndex));
-verifyEqual(testCase, registry(failureIndex).courseOrder, 2);
+verifyEqual(testCase, registry(failureIndex).courseOrder, 3);
 verifyTrue(testCase, isa( ...
     registry(failureIndex).constructor(), 'PlyStressFailureModule'));
+orderedRegistry = registry(sort([registry.courseOrder]));
+verifyEqual(testCase, {orderedRegistry.id}, ...
+    {'micromechanics', 'clt-abd', 'ply-stress-failure'});
 end
 
 function testDefaultStateIsValid(testCase)
@@ -60,11 +68,150 @@ verifyEqual(testCase, state.layup.angles_deg, [0, 45, -45, 90, 90, -45, 45, 0]);
 verifyEqual(testCase, state.layup.thickness_mm, 0.125 * ones(1, 8));
 verifyEqual(testCase, state.loads.N, [-200; 200; -20]);
 verifyEqual(testCase, state.loads.M, zeros(3, 1));
+verifyEqual(testCase, ...
+    state.moduleInputs.micromechanics.fiber.rho_tonne_per_mm3, 1.79e-9);
+verifyEqual(testCase, state.moduleInputs.micromechanics.resin.E_MPa, 4300);
 
 module = CltAbdModule();
 results = module.run(state.material, state.layup, state.loads, struct());
 verifySize(testCase, results.A, [3, 3]);
 verifyEmpty(testCase, results.warnings);
+end
+
+function testMicromechanicsRendersComparisonCurvesAndTheory(testCase)
+app = CLTPlusApp('Visible', 'off');
+cleanup = onCleanup(@() app.close());
+verifyTrue(testCase, isa(app.ActiveModule, 'MicromechanicsModule'));
+windowY = app.Figure.Position(2);
+app.Figure.Position = [-10000, windowY, 1280, 800];
+app.Figure.Visible = 'on';
+drawnow;
+
+verifyTrue(testCase, isfield(app.Results, 'ROM'));
+verifyFalse(testCase, contains(lower(app.StatusLine.Text), 'error'));
+tables = findall(app.ResultsPanel, 'Type', 'uitable');
+verifyEqual(testCase, numel(tables), 1);
+verifyEqual(testCase, size(tables(1).Data), [5, 3]);
+verifyEqual(testCase, tables(1).Data{1, 1}, 'rho (g/cm3)');
+verifyEqual(testCase, tables(1).Data{2, 1}, 'E11 (MPa)');
+verifyEqual(testCase, tables(1).ColumnName, ...
+    {'Property (unit)'; 'ROM'; 'Halpin-Tsai'});
+verifyEqual(testCase, tables(1).ColumnWidth, {'2x', '1x', '2x'});
+tablePosition = getpixelposition(tables(1), true);
+resultsPosition = getpixelposition(app.ResultsPanel, true);
+verifyGreaterThanOrEqual(testCase, tablePosition(3), resultsPosition(3) - 20);
+styleConfigurations = tables(1).StyleConfigurations;
+selectedStyle = find(strcmp(cellstr(styleConfigurations.Target), 'column'), 1);
+verifyNotEmpty(testCase, selectedStyle);
+verifyEqual(testCase, styleConfigurations.TargetIndex{selectedStyle}, 2);
+
+axesHandles = findall(app.ResultsPanel, 'Type', 'axes');
+verifyEqual(testCase, numel(axesHandles), 2);
+for k = 1:numel(axesHandles)
+    verifyEqual(testCase, axesHandles(k).XLabel.String, 'Vf (%)');
+    lines = findall(axesHandles(k), 'Type', 'line');
+    verifyGreaterThanOrEqual(testCase, numel(lines), 4);
+    markers = {lines.Marker};
+    verifyTrue(testCase, any(strcmp(markers, 'o')));
+end
+
+verifyEqual(testCase, app.InputControls.resinDerivedG.Editable, ...
+    matlab.lang.OnOffSwitchState.off);
+verifyEqual(testCase, app.InputControls.resinDerivedG.Value, ...
+    4300 / (2 * (1 + 0.35)), 'AbsTol', 1e-10);
+app.InputControls.resinFields.E_MPa.Value = 5000;
+callback = app.InputControls.resinFields.E_MPa.ValueChangedFcn;
+callback(app.InputControls.resinFields.E_MPa, []);
+verifyEqual(testCase, app.InputControls.resinDerivedG.Value, ...
+    5000 / (2 * (1 + 0.35)), 'AbsTol', 1e-10);
+
+app.InputControls.method.Value = 'HT';
+app.run();
+tables = findall(app.ResultsPanel, 'Type', 'uitable');
+styleConfigurations = tables(1).StyleConfigurations;
+selectedStyle = find(strcmp(cellstr(styleConfigurations.Target), 'column'), 1);
+verifyEqual(testCase, styleConfigurations.TargetIndex{selectedStyle}, 3);
+verifyFalse(testCase, contains(lower(app.StatusLine.Text), 'error'));
+
+app.TheoryToggle.Value = true;
+callback = app.TheoryToggle.ValueChangedFcn;
+callback(app.TheoryToggle, []);
+theoryText = strjoin(string(app.TheoryText.Value(:)), newline);
+verifyTrue(testCase, contains(theoryText, 'same legacy xi'));
+verifyTrue(testCase, contains(theoryText, 'At Vf=0'));
+verifyTrue(testCase, contains(theoryText, 'zero'));
+verifyTrue(testCase, contains(theoryText, 'Xt/Xc/Yt/Yc/S are not predicted'));
+
+inputPosition = getpixelposition(app.InputsPanel, true);
+verifyEqual(testCase, inputPosition(3), 220, 'AbsTol', 2);
+end
+
+function testMicromechanicsApplyUsesCurrentInputsOnce(testCase)
+app = CLTPlusApp('Visible', 'off');
+cleanup = onCleanup(@() app.close());
+selectModule(app, 'micromechanics');
+originalState = app.State;
+
+app.InputControls.VfPercent.Value = 50;
+app.InputControls.method.Value = 'HT';
+applyButton = app.InputControls.applyButton;
+callback = applyButton.ButtonPushedFcn;
+callback(applyButton, []);
+
+appliedMaterial = app.State.material;
+verifyEqual(testCase, app.Results.Vf_fraction, 0.5);
+verifyEqual(testCase, appliedMaterial.E11, app.Results.selected.E11_MPa, ...
+    'AbsTol', 1e-10);
+verifyEqual(testCase, appliedMaterial.E22, app.Results.selected.E22_MPa, ...
+    'AbsTol', 1e-10);
+verifyEqual(testCase, appliedMaterial.G12, app.Results.selected.G12_MPa, ...
+    'AbsTol', 1e-10);
+verifyEqual(testCase, appliedMaterial.v12, ...
+    app.Results.selected.v12_dimensionless, ...
+    'AbsTol', 1e-12);
+verifyEqual(testCase, appliedMaterial.Xt, originalState.material.Xt);
+verifyEqual(testCase, appliedMaterial.Xc, originalState.material.Xc);
+verifyEqual(testCase, appliedMaterial.Yt, originalState.material.Yt);
+verifyEqual(testCase, appliedMaterial.Yc, originalState.material.Yc);
+verifyEqual(testCase, appliedMaterial.S, originalState.material.S);
+verifyEqual(testCase, app.State.layup, originalState.layup);
+verifyEqual(testCase, app.State.loads, originalState.loads);
+verifyEqual(testCase, ...
+    app.State.moduleInputs.micromechanics.Vf_fraction, 0.5);
+verifySubstring(testCase, app.SharedSummary.Text, ...
+    sprintf('E11 %.15g MPa', appliedMaterial.E11));
+
+app.InputControls.VfPercent.Value = 40;
+app.run();
+verifyEqual(testCase, app.Results.Vf_fraction, 0.4);
+verifyEqual(testCase, app.State.material, appliedMaterial);
+verifyEqual(testCase, ...
+    app.State.moduleInputs.micromechanics.Vf_fraction, 0.4);
+selectModule(app, 'clt-abd');
+selectModule(app, 'micromechanics');
+verifyEqual(testCase, app.State.material, appliedMaterial);
+verifyEqual(testCase, app.InputControls.VfPercent.Value, 40);
+end
+
+function testMicromechanicsInvalidApplyDoesNotCommitOrRemainArmed(testCase)
+app = CLTPlusApp('Visible', 'off');
+cleanup = onCleanup(@() app.close());
+previousState = app.State;
+app.InputControls.VfPercent.Value = 101;
+applyButton = app.InputControls.applyButton;
+callback = applyButton.ButtonPushedFcn;
+callback(applyButton, []);
+verifyEqual(testCase, app.State, previousState);
+verifySubstring(testCase, app.StatusLine.Text, 'between 0 and 1');
+
+app.InputControls.VfPercent.Value = 55;
+app.run();
+verifyEqual(testCase, app.State.material, previousState.material);
+verifyEqual(testCase, app.State.layup, previousState.layup);
+verifyEqual(testCase, app.State.loads, previousState.loads);
+verifyEqual(testCase, ...
+    app.State.moduleInputs.micromechanics.Vf_fraction, 0.55);
+verifyFalse(testCase, contains(lower(app.StatusLine.Text), 'error'));
 end
 
 function testRunMatchesPhase0GoldenLayups(testCase)
@@ -143,6 +290,7 @@ end
 function testAppRunsInvisibleAndCloses(testCase)
 app = CLTPlusApp('Visible', 'off');
 cleanup = onCleanup(@() app.close());
+selectModule(app, 'clt-abd');
 verifyEqual(testCase, app.Figure.Visible, matlab.lang.OnOffSwitchState.off);
 verifyEqual(testCase, app.RootGrid.RowHeight{3}, 0);
 verifyTrue(testCase, isfield(app.Results, 'A'));
@@ -185,6 +333,7 @@ end
 function testPlyFailureModuleRunsAndSelectorUsesCachedResults(testCase)
 app = CLTPlusApp('Visible', 'off');
 cleanup = onCleanup(@() app.close());
+selectModule(app, 'clt-abd');
 windowY = app.Figure.Position(2);
 % R2022a computes uigridlayout child bounds after a render; keep it offscreen.
 app.Figure.Position = [-10000, windowY, 1280, 800];
@@ -311,6 +460,7 @@ end
 function testResponsiveLayoutAtMinimumAndLargerSize(testCase)
 app = CLTPlusApp('Visible', 'off');
 cleanup = onCleanup(@() app.close());
+selectModule(app, 'clt-abd');
 windowY = app.Figure.Position(2);
 app.Figure.Position = [-10000, windowY, 1023, 639];
 app.Figure.Visible = 'on';
@@ -394,6 +544,8 @@ result = app.run();
 verifyTrue(testCase, isfield(result, 'stress'));
 verifyEqual(testCase, app.State.loads.N(1), -300);
 verifyEqual(testCase, app.State.loads.N(2:3), oldState.loads.N(2:3));
+verifyEqual(testCase, app.State.material, oldState.material);
+verifyEqual(testCase, app.State.layup, oldState.layup);
 verifySubstring(testCase, app.StatusLine.Text, 'Theory display error:');
 verifyGreaterThan(testCase, numel(app.ResultsPanel.Children), 0);
 
@@ -430,18 +582,28 @@ end
 function testSharedSummaryShowsTotalAndVariablePlyThickness(testCase)
 app = CLTPlusApp('Visible', 'off');
 cleanup = onCleanup(@() app.close());
+selectModule(app, 'clt-abd');
+previousState = app.State;
+app.InputControls.materialFields.E11.Value = 100e3;
 app.InputControls.plyTable.Data(1, 3) = 0.25;
 results = app.run();
 
 verifyTrue(testCase, isfield(results, 'A'));
 verifySubstring(testCase, app.SharedSummary.Text, 'total thickness 1.125 mm');
-verifySubstring(testCase, app.SharedSummary.Text, 'E11 145000 MPa');
+verifySubstring(testCase, app.SharedSummary.Text, 'E11 100000 MPa');
 verifySubstring(testCase, app.SharedSummary.Text, 'ply thickness [0.25 0.125');
+verifyEqual(testCase, app.State.material.E11, 100e3);
+verifyEqual(testCase, app.State.material.Xt, previousState.material.Xt);
+verifyEqual(testCase, app.State.material.S, previousState.material.S);
+verifyEqual(testCase, app.State.layup.thickness_mm(1), 0.25);
+verifyEqual(testCase, app.State.layup.angles_deg, previousState.layup.angles_deg);
+verifyEqual(testCase, app.State.loads, previousState.loads);
 end
 
 function testTheoryRenderFailurePreservesResults(testCase)
 app = CLTPlusApp('Visible', 'off');
 cleanup = onCleanup(@() app.close());
+selectModule(app, 'clt-abd');
 app.TheoryToggle.Value = true;
 callback = app.TheoryToggle.ValueChangedFcn;
 callback(app.TheoryToggle, []);
@@ -457,6 +619,7 @@ end
 function testFailedRunDoesNotCommitEditedState(testCase)
 app = CLTPlusApp('Visible', 'off');
 cleanup = onCleanup(@() app.close());
+selectModule(app, 'clt-abd');
 previousState = app.State;
 app.InputControls.materialFields.E11.Value = 100e3;
 app.InputControls.plyTable.Data(1, 3) = 0;
@@ -470,8 +633,15 @@ end
 function testInvalidLayupReturnsStatusInsteadOfEscapingCallback(testCase)
 app = CLTPlusApp('Visible', 'off');
 cleanup = onCleanup(@() app.close());
+selectModule(app, 'clt-abd');
 app.InputControls.plyTable.Data(1, 3) = 0;
 result = app.run();
 verifyFalse(testCase, isfield(result, 'A'));
 verifySubstring(testCase, app.StatusLine.Text, 'positive millimetres');
+end
+
+function selectModule(app, moduleId)
+app.Navigation.Value = moduleId;
+callback = app.Navigation.ValueChangedFcn;
+callback(app.Navigation, []);
 end

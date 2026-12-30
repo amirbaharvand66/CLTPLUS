@@ -72,13 +72,31 @@ classdef CLTPlusApp < handle
                         candidateLoads.M = inputs.loads.M;
                     end
                 end
+                candidateState = obj.State;
+                candidateState.material = candidateMaterial;
+                candidateState.layup = candidateLayup;
+                candidateState.loads = candidateLoads;
+                if isfield(inputs, 'moduleState')
+                    if ~isstruct(inputs.moduleState) || ~isscalar(inputs.moduleState)
+                        error('CLTPlus:InvalidModuleState', ...
+                            'Module input state must be a scalar struct.');
+                    end
+                    if ~isfield(candidateState, 'moduleInputs')
+                        candidateState.moduleInputs = struct();
+                    end
+                    moduleKey = matlab.lang.makeValidName( ...
+                        char(obj.ActiveModule.id()));
+                    candidateState.moduleInputs.(moduleKey) = inputs.moduleState;
+                end
                 result = obj.ActiveModule.run( ...
                     candidateMaterial, candidateLayup, candidateLoads, inputs);
                 obj.ActiveModule.buildResults(obj.ResultsPanel, result);
                 obj.refreshPanelLayouts(obj.ResultsPanel);
-                obj.State.material = candidateMaterial;
-                obj.State.layup = candidateLayup;
-                obj.State.loads = candidateLoads;
+                if isfield(result, 'stateUpdates')
+                    candidateState = obj.mergeStateUpdates( ...
+                        candidateState, result.stateUpdates);
+                end
+                obj.State = candidateState;
                 obj.Results = result;
                 obj.updateSharedSummary();
                 if isfield(result, 'warnings') && isempty(result.warnings)
@@ -350,6 +368,24 @@ classdef CLTPlusApp < handle
         function setStatus(obj, message)
             if isvalid(obj.StatusLine)
                 obj.StatusLine.Text = char(message);
+            end
+        end
+
+        function state = mergeStateUpdates(obj, state, updates)
+            if ~isstruct(updates) || ~isscalar(updates)
+                error('CLTPlus:InvalidStateUpdates', ...
+                    'Module state updates must be a scalar struct.');
+            end
+            names = fieldnames(updates);
+            for k = 1:numel(names)
+                name = names{k};
+                patch = updates.(name);
+                if isfield(state, name) && isstruct(state.(name)) && ...
+                        isscalar(state.(name)) && isstruct(patch) && isscalar(patch)
+                    state.(name) = obj.mergeStateUpdates(state.(name), patch);
+                else
+                    state.(name) = patch;
+                end
             end
         end
     end
