@@ -147,6 +147,14 @@ Flags are `G` = uses a MATLAB global; `P` = plots/creates or annotates figures (
 | `modules/lekhnitskii.m` | `lekhnitskii(lamina_name,mat,laminate)` | Orchestrates the circular-hole Lekhnitskii calculation and visualizations. | G—; P delegated; I/O—; Data radius/resolution/ranges/distances; Dup— |
 | `moduli/lam_moduli.m` | `[mbrn,bnd] = lam_moduli(B,D,a,d,h,lam_typ)` | Computes membrane and bending engineering moduli for supported laminate types. | G—; P—; I/O—; Data—; Dup— |
 | `moduli/lam_type.m` | `[lam_typ] = lam_type(t,theta)` | Classifies laminate symmetry/balance from its ply stack. | G—; P—; I/O—; Data—; Dup— |
+
+## Phase 2.1: teaching-core maximum criteria correction
+
+The teaching core in `app/core/failure_criteria_core.m` now selects a single positive allowable for each normal component from its sign. Maximum-stress FI is the maximum of `abs(sigma1)/Xt` in fiber tension or `abs(sigma1)/Xc` in compression, `abs(sigma2)/Yt` in matrix tension or `abs(sigma2)/Yc` in compression, and `abs(tau12)/S`. Maximum-strain uses the corresponding positive `eXt/eXc` and `eYt/eYc` allowables plus `eXY`. This deliberately differs from the historical `failure_criteria/mstrs.m` and `failure_criteria/mstrn.m`, whose FI includes both signs' denominators regardless of the component sign.
+
+The maximum-criterion failure status now comes from its FI (`FI >= 1`). This also corrects the historical maximum-strain compression status behavior, which compared absolute compression strain against negative compression allowables and could report failure when FI was below one. Tsai-Hill's boundary is also `FI >= 1`; its interaction equation and the sign-selected Tsai-Hill and Hashin-Rotem formulas remain unchanged. Hashin-Rotem mode reporting remains unchanged.
+
+Maximum-stress and maximum-strain `mode` values now identify the governing component and sign even below failure (`Fiber tension`, `Fiber compression`, `Matrix tension`, `Matrix compression`, or `Shear`); a zero state reports `None`. The UI consumes these core modes rather than recomputing a separate governing ratio. The legacy `modules/clt.m` and all `failure_criteria/*.m` files remain untouched historical implementations. Their differing outputs are intentional and covered by explicit deviation tests; the corrected references are derived from the core's local stress/strain states and the stated sign-selected formulas, not represented as independently validated physical references.
 | `plot_functions/disp_ply_angle.m` | `disp_ply_angle(t,theta,zc)` | Annotates ply angles on an existing plot. | G—; P; I/O—; Data—; Dup— |
 | `plot_functions/plot_ge_gs.m` | `plot_ge_gs(ge,gs,zc,t,theta,id)` | Plots through-thickness global strain and stress. | G—; P; I/O—; Data fixed plot styling; Dup— |
 | `plot_functions/plot_le_ls.m` | `plot_le_ls(le,ls,zc,t,theta,id)` | Plots through-thickness local strain and stress. | G—; P; I/O—; Data fixed plot styling; Dup— |

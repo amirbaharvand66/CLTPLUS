@@ -1,7 +1,7 @@
 function criteria = failure_criteria_core(stress, material)
-%FAILURE_CRITERIA_CORE Evaluate legacy failure criteria without side effects.
-% Equations, sign branches, and reserve-factor definitions intentionally
-% match failure_criteria/mstrs.m, mstrn.m, tsai_hill.m, and hashin.m.
+%FAILURE_CRITERIA_CORE Evaluate teaching-core failure criteria without side effects.
+% Maximum stress/strain use sign-selected allowables; this intentionally
+% corrects historical formulas/status behavior in the legacy criterion files.
 % Maximum-strain limits are eXt=Xt/E11, eXc=Xc/E11, eYt=Yt/E22,
 % eYc=Yc/E22, and eXY=S/G12, all stored as positive allowable magnitudes.
 
@@ -62,40 +62,41 @@ for sample = 1:sampleCount
     e22 = localStrain(sample, 2);
     e12 = localStrain(sample, 3);
 
-    % Verbatim maximum-stress FI uses both Xt/Xc and Yt/Yc regardless of sign.
-    % Status limits select Xt/Yt in tension and positive Xc/Yc in compression.
-    maximumStress.failure_index(sample) = max(abs( ...
-        [s11 / Xt, s11 / Xc, s22 / Yt, s22 / Yc, s12 / S]));
+    % Unlike the historical criterion file, select one positive allowable
+    % per normal component according to its sign.
+    stressAllowX = Xt;
+    if s11 < 0
+        stressAllowX = Xc;
+    end
+    stressAllowY = Yt;
+    if s22 < 0
+        stressAllowY = Yc;
+    end
+    stressRatios = [abs(s11) / stressAllowX, ...
+        abs(s22) / stressAllowY, abs(s12) / S];
+    maximumStress.failure_index(sample) = max(stressRatios);
     maximumStress.reserve_factor(sample) = ...
         reciprocalOrInfinity(maximumStress.failure_index(sample));
-    sAllowX = ((sign(s11) + 1) / 2) * Xt + ...
-        ((sign(s11) - 1) / 2) * -Xc;
-    sAllowY = ((sign(s22) + 1) / 2) * Yt + ...
-        ((sign(s22) - 1) / 2) * -Yc;
-    maximumStress.failed(sample) = abs(s11) >= sAllowX || ...
-        abs(s22) >= sAllowY || abs(s12) >= S;
-    if maximumStress.failed(sample)
-        maximumStress.mode{sample} = normalFailureMode( ...
-            s11, s22, sAllowX, sAllowY);
-    end
+    maximumStress.failed(sample) = ...
+        maximumStress.failure_index(sample) >= 1;
+    maximumStress.mode{sample} = maximumMode(stressRatios, s11, s22);
 
-    % eXt/eYt apply in tension and eXc/eYc in compression. The legacy sign
-    % expression makes compression limits negative, then compares abs(strain)
-    % to them; preserve this inconsistent status calculation unchanged.
-    maximumStrain.failure_index(sample) = max(abs( ...
-        [e11 / eXt, e11 / eXc, e22 / eYt, e22 / eYc, e12 / eXY]));
+    strainAllowX = eXt;
+    if e11 < 0
+        strainAllowX = eXc;
+    end
+    strainAllowY = eYt;
+    if e22 < 0
+        strainAllowY = eYc;
+    end
+    strainRatios = [abs(e11) / strainAllowX, ...
+        abs(e22) / strainAllowY, abs(e12) / eXY];
+    maximumStrain.failure_index(sample) = max(strainRatios);
     maximumStrain.reserve_factor(sample) = ...
         reciprocalOrInfinity(maximumStrain.failure_index(sample));
-    eAllowX = ((sign(e11) + 1) / 2) * eXt + ...
-        ((sign(e11) - 1) / 2) * eXc;
-    eAllowY = ((sign(e22) + 1) / 2) * eYt + ...
-        ((sign(e22) - 1) / 2) * eYc;
-    maximumStrain.failed(sample) = abs(e11) >= eAllowX || ...
-        abs(e22) >= eAllowY || abs(e12) >= eXY;
-    if maximumStrain.failed(sample)
-        maximumStrain.mode{sample} = normalFailureMode( ...
-            e11, e22, eAllowX, eAllowY);
-    end
+    maximumStrain.failed(sample) = ...
+        maximumStrain.failure_index(sample) >= 1;
+    maximumStrain.mode{sample} = maximumMode(strainRatios, e11, e22);
 
     % Tsai-Hill selects Xt/Xc from sign(sigma1), Yt/Yc from sign(sigma2);
     % compression limits are negative before squaring. Preserve its interaction.
@@ -108,7 +109,7 @@ for sample = 1:sampleCount
         (s11 * s22) / thAllowX^2 + s12^2 / S^2;
     tsaiHill.reserve_factor(sample) = ...
         sqrt(reciprocalOrInfinity(tsaiHill.failure_index(sample)));
-    tsaiHill.failed(sample) = tsaiHill.failure_index(sample) > 1;
+    tsaiHill.failed(sample) = tsaiHill.failure_index(sample) >= 1;
     tsaiHill.mode{sample} = 'NA';
 
     % Hashin-Rotem selects Xt/Xc and Yt/Yc from the respective stress signs.
@@ -125,12 +126,11 @@ for sample = 1:sampleCount
     hashinRotem.reserve_factor(sample) = min( ...
         reciprocalSqrtOrInfinity(fiberIndex), ...
         reciprocalSqrtOrInfinity(matrixIndex));
+    hashinRotem.failed(sample) = hashinRotem.failure_index(sample) >= 1;
     if fiberIndex > matrixIndex
-        hashinRotem.failed(sample) = fiberIndex >= 1;
         hashinRotem.mode{sample} = [ ...
             'Fiber ', tensionCompression(s11)];
     else
-        hashinRotem.failed(sample) = matrixIndex >= 1;
         hashinRotem.mode{sample} = [ ...
             'Matrix ', tensionCompression(s22)];
     end
@@ -170,13 +170,19 @@ else
 end
 end
 
-function mode = normalFailureMode(component1, component2, limit1, limit2)
-if abs(component1) >= limit1
-    mode = 'Fiber';
-elseif abs(component2) >= limit2
-    mode = 'Matrix';
-else
-    mode = 'Transverse';
+function mode = maximumMode(ratios, component1, component2)
+if all(ratios == 0)
+    mode = 'None';
+    return
+end
+[~, governingComponent] = max(ratios);
+switch governingComponent
+    case 1
+        mode = ['Fiber ', lower(tensionCompression(component1))];
+    case 2
+        mode = ['Matrix ', lower(tensionCompression(component2))];
+    otherwise
+        mode = 'Shear';
 end
 end
 

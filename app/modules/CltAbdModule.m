@@ -220,7 +220,7 @@ classdef CltAbdModule
         function view = buildResults(~, parent, results)
             delete(parent.Children);
             layout = uigridlayout(parent, [3, 2]);
-            layout.RowHeight = {'1x', '1x', 76};
+            layout.RowHeight = {'1x', '1x', '0.6x'};
             layout.ColumnWidth = {'1x', '1x'};
             layout.Padding = [6, 6, 6, 6];
             layout.RowSpacing = 5;

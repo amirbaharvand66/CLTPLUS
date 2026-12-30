@@ -173,6 +173,14 @@ end
 function testPlyFailureModuleRunsAndSelectorUsesCachedResults(testCase)
 app = CLTPlusApp('Visible', 'off');
 cleanup = onCleanup(@() app.close());
+windowY = app.Figure.Position(2);
+% R2022a computes uigridlayout child bounds after a render; keep it offscreen.
+app.Figure.Position = [-10000, windowY, 1280, 800];
+app.Figure.Visible = 'on';
+app.Figure.Position = [-10000, windowY, 1279, 799];
+drawnow;
+app.Figure.Position = [-10000, windowY, 1280, 800];
+drawnow;
 committed = app.State;
 
 app.InputControls.materialFields.E11.Value = 50000;
@@ -195,15 +203,21 @@ verifySubstring(testCase, app.Results.summary_text, ...
 verifySubstring(testCase, app.Results.summary_text, ...
     'governing mode: interactive criterion (no single mode)');
 
+app.Figure.Position = [-10000, windowY, 1279, 799];
+drawnow;
+app.Figure.Position = [-10000, windowY, 1280, 800];
+drawnow;
 tables = findall(app.ResultsPanel, 'Type', 'uitable');
 verifyEqual(testCase, numel(tables), 1);
 verifyEqual(testCase, tables(1).ColumnName(1:10), { ...
-    'Ply (index bottom-to-top)'; 'Angle (deg)'; 'Surface (physical)'; ...
-    'z (mm)'; 'sigma1 (MPa)'; 'sigma2 (MPa)'; 'tau12 (MPa)'; ...
-    'eps1 (-)'; 'eps2 (-)'; 'gamma12 (-)'});
+    'Ply'; 'Angle (deg)'; 'Surface'; 'z (mm)'; ...
+    's1 (MPa)'; 's2 (MPa)'; 't12 (MPa)'; ...
+    'e1 (-)'; 'e2 (-)'; 'g12 (-)'});
 verifyEqual(testCase, tables(1).ColumnName(11:14), { ...
-    'FI max stress (-)'; 'FI max strain (-)'; ...
-    'FI Tsai-Hill (-)'; 'FI Hashin-Rotem (-)'});
+    'FI MS (-)'; 'FI ME (-)'; 'FI TH (-)'; 'FI HR (-)'});
+tablePosition = getpixelposition(tables(1), true);
+verifyLessThanOrEqual(testCase, sum(cell2mat(tables(1).ColumnWidth)), ...
+    tablePosition(3));
 verifyEqual(testCase, size(tables(1).Data), [ ...
     2 * numel(committed.layup.angles_deg), 14]);
 data = tables(1).Data;
@@ -246,6 +260,50 @@ verifyTrue(testCase, contains(theoryText, 'epsilon0:'));
 verifyTrue(testCase, contains(theoryText, 'kappa0_per_mm:'));
 verifyTrue(testCase, contains(theoryText, ...
     'raw FI values are not comparable'));
+end
+
+function testResponsiveLayoutAtMinimumAndLargerSize(testCase)
+app = CLTPlusApp('Visible', 'off');
+cleanup = onCleanup(@() app.close());
+windowY = app.Figure.Position(2);
+app.Figure.Position = [-10000, windowY, 1023, 639];
+app.Figure.Visible = 'on';
+drawnow;
+app.Figure.Position = [-10000, windowY, 1024, 640];
+drawnow;
+app.TheoryToggle.Value = true;
+callback = app.TheoryToggle.ValueChangedFcn;
+callback(app.TheoryToggle, []);
+sizes = [1024, 640; 1600, 1000];
+
+for k = 1:size(sizes, 1)
+    app.Figure.Position = [-10000, windowY, sizes(k, :)];
+    result = app.run();
+    app.Figure.Position = [-10000, windowY, sizes(k, :) - 1];
+    drawnow;
+    app.Figure.Position = [-10000, windowY, sizes(k, :)];
+    drawnow;
+
+    verifyTrue(testCase, isfield(result, 'A'));
+    resultsPosition = getpixelposition(app.ResultsPanel, true);
+    theoryPanelPosition = getpixelposition(app.TheoryPanel, true);
+    theoryTextPosition = getpixelposition(app.TheoryText, true);
+    verifyTrue(testCase, all(resultsPosition(3:4) > 0));
+    verifyTrue(testCase, all(theoryPanelPosition(3:4) > 0));
+    verifyTrue(testCase, all(theoryTextPosition(3:4) > 0));
+    verifyEqual(testCase, app.TheoryPanel.Visible, ...
+        matlab.lang.OnOffSwitchState.on);
+
+    axesHandles = findall(app.ResultsPanel, 'Type', 'axes');
+    verifyGreaterThan(testCase, numel(axesHandles), 0);
+    axesPosition = getpixelposition(axesHandles(1), true);
+    verifyTrue(testCase, all(axesPosition(3:4) > 0));
+    warningLabels = findall(app.ResultsPanel, 'Type', 'uilabel');
+    verifyGreaterThan(testCase, numel(warningLabels), 0);
+    warningPosition = getpixelposition(warningLabels(1), true);
+    verifyTrue(testCase, all(warningPosition(3:4) > 0));
+    verifyFalse(testCase, contains(lower(app.StatusLine.Text), 'error'));
+end
 end
 
 function testCompareAllUsesReserveFactorAcrossLinearAndQuadraticCriteria(testCase)
