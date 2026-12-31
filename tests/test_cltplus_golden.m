@@ -833,6 +833,262 @@ for k = 1:numel(bad)
 end
 end
 
+function testLekhnitskiiEllipticalReducesToCircular(testCase)
+% Elliptical (a = b = R) must reproduce circular point-for-point.
+state = AppState();
+loads = struct('N', zeros(3, 1), 'M', zeros(3, 1));
+E = 70e3; nu = 0.3;
+isoMat = makeSimpleMaterial(E, E, E / (2 * (1 + nu)), nu);
+layup0 = struct('angles_deg', 0, 'thickness_mm', 1.0);
+layupAniso = struct('angles_deg', [30, 30], 'thickness_mm', [0.5, 0.5]);
+
+cases = {isoMat, layup0; state.material, layup0; state.material, layupAniso};
+for k = 1:size(cases, 1)
+    inCirc = struct( ...
+        'hole_type', 'circular', 'radius_mm', 12, ...
+        'load_source', 'custom', 'remote_stress_MPa', [100; -25; 15], ...
+        'internal_pressure_MPa', 10, 'n_theta', 180, ...
+        'eval_points_mm', [24, 0; 18, 18; 0, 30]);
+    inEllip = inCirc;
+    inEllip.hole_type = 'elliptical';
+    inEllip.a_mm = 12;
+    inEllip.b_mm = 12;
+    rc = lekhnitskii_core(cases{k, 1}, cases{k, 2}, loads, inCirc);
+    re = lekhnitskii_core(cases{k, 1}, cases{k, 2}, loads, inEllip);
+
+    verifyEqual(testCase, re.stress_global_MPa, rc.stress_global_MPa, 'AbsTol', 1e-10);
+    verifyEqual(testCase, re.stress_polar_MPa, rc.stress_polar_MPa, 'AbsTol', 1e-10);
+    verifyEqual(testCase, re.displacement_mm, rc.displacement_mm, 'AbsTol', 1e-10);
+    verifyEqual(testCase, re.Kt, rc.Kt, 'AbsTol', 1e-10);
+    verifyEqual(testCase, re.eval.stress_global_MPa, rc.eval.stress_global_MPa, 'AbsTol', 1e-10);
+end
+end
+
+function testLekhnitskiiEllipticalOrthotropicAndInglis(testCase)
+% Inglis (1913) & Lekhnitskii (1968) Sec. 37 elliptical tip Kt formulas
+% computed directly in code (no hardcoded decimals).
+loads = struct('N', zeros(3, 1), 'M', zeros(3, 1));
+layup0 = struct('angles_deg', 0, 'thickness_mm', 1.0);
+
+% Isotropic Inglis: Kt = 1 + 2*(b/a), sigma_t(0) = -1
+E = 70e3; nu = 0.3;
+isoMat = makeSimpleMaterial(E, E, E / (2 * (1 + nu)), nu);
+for pair = {[10, 25], [25, 10]}
+    ab = pair{1};
+    inIso = struct('hole_type', 'elliptical', 'a_mm', ab(1), 'b_mm', ab(2), ...
+        'load_source', 'custom', 'remote_stress_MPa', [1; 0; 0], ...
+        'internal_pressure_MPa', 0, 'n_theta', 360);
+    res = lekhnitskii_core(isoMat, layup0, loads, inIso);
+    ktInglis = 1 + 2 * (ab(2) / ab(1));
+    verifyEqual(testCase, res.Kt, ktInglis, 'AbsTol', 1e-10);
+    verifyEqual(testCase, res.stress_polar_MPa(res.theta_deg == 90, 2), ktInglis, 'AbsTol', 1e-10);
+    verifyEqual(testCase, res.stress_polar_MPa(res.theta_deg == 0, 2), -1.0, 'AbsTol', 1e-10);
+    verifyLessThanOrEqual(testCase, max(abs(res.stress_polar_MPa(:, 1))), 1e-10);
+    verifyLessThanOrEqual(testCase, max(abs(res.stress_polar_MPa(:, 3))), 1e-10);
+end
+
+% Orthotropic UD [0] ellipse (both r < a and r > a)
+E1 = 145e3; E2 = 7e3; v12 = 0.34;
+a = 10; b = 20;
+for G12 = [3.5e3, 20e3]
+    matO = makeSimpleMaterial(E1, E2, G12, v12);
+    inO = struct('hole_type', 'elliptical', 'a_mm', a, 'b_mm', b, ...
+        'load_source', 'custom', 'remote_stress_MPa', [1; 0; 0], ...
+        'internal_pressure_MPa', 0, 'n_theta', 360);
+    resO = lekhnitskii_core(matO, layup0, loads, inO);
+    ktExact = 1 + (b / a) * sqrt(2 * (sqrt(E1 / E2) - v12) + E1 / G12);
+    st0Exact = -sqrt(E2 / E1);
+    verifyEqual(testCase, resO.Kt, ktExact, 'AbsTol', 1e-10);
+    verifyEqual(testCase, resO.stress_polar_MPa(resO.theta_deg == 90, 2), ktExact, 'AbsTol', 1e-10);
+    verifyEqual(testCase, resO.stress_polar_MPa(resO.theta_deg == 0, 2), st0Exact, 'AbsTol', 1e-10);
+    verifyLessThanOrEqual(testCase, max(abs(resO.stress_polar_MPa(:, 1))), 1e-10);
+    verifyLessThanOrEqual(testCase, max(abs(resO.stress_polar_MPa(:, 3))), 1e-10);
+end
+
+% General anisotropic [30, 30] ellipse: traction-free BC & far-field recovery
+state = AppState();
+layupAniso = struct('angles_deg', [30, 30], 'thickness_mm', [0.5, 0.5]);
+remote = [100; -40; 25];
+farR = 500 * 15;
+ang = [0; 45; 90; 135; 210];
+inA = struct('hole_type', 'elliptical', 'a_mm', 15, 'b_mm', 8, ...
+    'load_source', 'custom', 'remote_stress_MPa', remote, ...
+    'internal_pressure_MPa', 0, 'n_theta', 360, ...
+    'eval_points_mm', [farR * cosd(ang), farR * sind(ang)]);
+resA = lekhnitskii_core(state.material, layupAniso, loads, inA);
+verifyTrue(testCase, resA.has_S16_S26);
+verifyLessThanOrEqual(testCase, max(abs(resA.stress_polar_MPa(:, 1))), 1e-10 * max(abs(remote)));
+verifyLessThanOrEqual(testCase, max(abs(resA.stress_polar_MPa(:, 3))), 1e-10 * max(abs(remote)));
+verifyLessThanOrEqual(testCase, ...
+    max(abs(resA.eval.stress_global_MPa - remote.'), [], 'all'), ...
+    1e-3 * max(abs(remote)));
+
+% Exact uniform internal pressure p_i on ellipse (sigma_n = -p_i, tau_nt = 0)
+pressCases = {isoMat, layup0; state.material, layup0; state.material, layupAniso};
+for k = 1:size(pressCases, 1)
+    inP = struct('hole_type', 'elliptical', 'a_mm', 15, 'b_mm', 8, ...
+        'load_source', 'custom', 'remote_stress_MPa', [0; 0; 0], ...
+        'internal_pressure_MPa', 40, 'n_theta', 360);
+    resP = lekhnitskii_core(pressCases{k, 1}, pressCases{k, 2}, loads, inP);
+    verifyEqual(testCase, resP.stress_polar_MPa(:, 1), -40 * ones(360, 1), 'AbsTol', 1e-10);
+    verifyLessThanOrEqual(testCase, max(abs(resP.stress_polar_MPa(:, 3))), 1e-10);
+
+    % Hydrostatic p with p_i = -p yields uniform sigma_n = sigma_t = p
+    inH = inP;
+    inH.remote_stress_MPa = [40; 40; 0];
+    inH.internal_pressure_MPa = -40;
+    resH = lekhnitskii_core(pressCases{k, 1}, pressCases{k, 2}, loads, inH);
+    verifyEqual(testCase, resH.stress_polar_MPa(:, 1), 40 * ones(360, 1), 'AbsTol', 1e-10);
+    verifyEqual(testCase, resH.stress_polar_MPa(:, 2), 40 * ones(360, 1), 'AbsTol', 1e-10);
+    verifyLessThanOrEqual(testCase, max(abs(resH.stress_polar_MPa(:, 3))), 1e-10);
+end
+
+% Scale invariance: doubling (a, b) doubles displacement, leaves stress unchanged
+inS1 = struct('hole_type', 'elliptical', 'a_mm', 10, 'b_mm', 6, ...
+    'load_source', 'custom', 'remote_stress_MPa', [80; -20; 10], ...
+    'internal_pressure_MPa', 5, 'n_theta', 180, 'eval_points_mm', [20, 0; 0, 15]);
+inS2 = inS1;
+inS2.a_mm = 20; inS2.b_mm = 12; inS2.eval_points_mm = [40, 0; 0, 30];
+rs1 = lekhnitskii_core(state.material, layup0, loads, inS1);
+rs2 = lekhnitskii_core(state.material, layup0, loads, inS2);
+verifyEqual(testCase, rs2.stress_global_MPa, rs1.stress_global_MPa, 'AbsTol', 1e-12);
+verifyEqual(testCase, rs2.Kt, rs1.Kt, 'AbsTol', 1e-12);
+verifyEqual(testCase, rs2.displacement_mm, 2 * rs1.displacement_mm, ...
+    'RelTol', 1e-12, 'AbsTol', 1e-12);
+end
+
+function testLekhnitskiiFwcAndPointStress(testCase)
+% Whitney & Nuismer (1974) isotropic circular FWC and PSC anchors.
+E = 70e3; nu = 0.3;
+isoMat = makeSimpleMaterial(E, E, E / (2 * (1 + nu)), nu);
+layup0 = struct('angles_deg', 0, 'thickness_mm', 1.0);
+loads = struct('N', zeros(3, 1), 'M', zeros(3, 1));
+R = 10;
+
+% FWC -> 1 as W -> Inf
+inFarW = struct('hole_type', 'circular', 'a_mm', R, 'b_mm', R, ...
+    'plate_width_mm', 1e6 * R, 'load_source', 'custom', ...
+    'remote_stress_MPa', [1; 0; 0], 'n_theta', 360);
+rFarW = lekhnitskii_core(isoMat, layup0, loads, inFarW);
+verifyTrue(testCase, rFarW.fwc_applied);
+verifyEqual(testCase, rFarW.fwc, 1.0, 'AbsTol', 1e-5);
+
+% FWC at 2R/W = 0.5 -> (2 + 0.5^3)/(3*0.5)
+inHalf = inFarW;
+inHalf.plate_width_mm = 4 * R;
+rHalf = lekhnitskii_core(isoMat, layup0, loads, inHalf);
+fwcExact = (2 + (1 - 0.5)^3) / (3 * (1 - 0.5));
+verifyEqual(testCase, rHalf.fwc, fwcExact, 'AbsTol', 1e-10);
+verifyEqual(testCase, rHalf.Kt_finite, fwcExact * 3.0, 'AbsTol', 1e-10);
+
+% 2R/W > 0.5 emits validity warning note
+inWide = inFarW;
+inWide.plate_width_mm = 3 * R;
+rWide = lekhnitskii_core(isoMat, layup0, loads, inWide);
+verifyTrue(testCase, any(contains(rWide.notes, 'FWC validity exceeded')));
+
+% Anisotropic & elliptical finite W must NOT apply FWC and must note why
+state = AppState();
+inAnisoW = inHalf;
+rAnisoW = lekhnitskii_core(state.material, layup0, loads, inAnisoW);
+verifyFalse(testCase, rAnisoW.fwc_applied);
+verifyEqual(testCase, rAnisoW.fwc, 1.0);
+verifyTrue(testCase, any(contains(rAnisoW.notes, 'Anisotropic / elliptical FWC not applied')));
+
+inEllipW = inHalf;
+inEllipW.hole_type = 'elliptical';
+inEllipW.b_mm = 1.5 * R;
+rEllipW = lekhnitskii_core(isoMat, layup0, loads, inEllipW);
+verifyFalse(testCase, rEllipW.fwc_applied);
+verifyEqual(testCase, rEllipW.fwc, 1.0);
+verifyTrue(testCase, any(contains(rEllipW.notes, 'Anisotropic / elliptical FWC not applied')));
+
+% PSC isotropic closed form: 2 / (2 + xi^2 + 3*xi^4), xi = R / (R + d0)
+d0 = 2.5;
+xi = R / (R + d0);
+pscExact = 2 / (2 + xi^2 + 3 * xi^4);
+inPsc = struct('hole_type', 'circular', 'a_mm', R, 'b_mm', R, ...
+    'plate_width_mm', Inf, 'd0_mm', d0, 'load_source', 'custom', ...
+    'remote_stress_MPa', [100; 0; 0], 'n_theta', 360);
+rPsc = lekhnitskii_core(isoMat, layup0, loads, inPsc);
+verifyTrue(testCase, rPsc.psc.active);
+verifyEqual(testCase, rPsc.psc.strength_ratio, pscExact, 'AbsTol', 1e-10);
+
+% PSC with FWC divides by FWC
+inPsc.plate_width_mm = 4 * R;
+rPscW = lekhnitskii_core(isoMat, layup0, loads, inPsc);
+verifyEqual(testCase, rPscW.psc.strength_ratio, pscExact / fwcExact, 'AbsTol', 1e-10);
+
+% PSC with sx = 0 returns NaN and note; biaxial returns caution note
+inPsc.remote_stress_MPa = [0; 100; 0];
+rPscZero = lekhnitskii_core(isoMat, layup0, loads, inPsc);
+verifyTrue(testCase, isnan(rPscZero.psc.strength_ratio));
+verifyTrue(testCase, any(contains(rPscZero.notes, 'sigma_x_inf = 0')));
+
+inPsc.remote_stress_MPa = [100; 50; 0];
+rPscBiax = lekhnitskii_core(isoMat, layup0, loads, inPsc);
+verifyTrue(testCase, any(contains(rPscBiax.notes, 'strictly defined for uniaxial x-loading')));
+end
+
+function testLekhnitskiiRotationEquivalence(testCase)
+% Rotating load frame by +phi equals rotating laminate plies by -phi.
+state = AppState();
+loads = struct('N', zeros(3, 1), 'M', zeros(3, 1));
+phi = 30;
+% Use orthotropic [0, 0] to make peak shift strongly directional
+layupA = struct('angles_deg', [0, 0], 'thickness_mm', [0.5, 0.5]);
+layupB = struct('angles_deg', [-phi, -phi], 'thickness_mm', [0.5, 0.5]);
+
+inA = struct('hole_type', 'circular', 'a_mm', 10, 'b_mm', 10, ...
+    'rotation_deg', phi, 'load_source', 'custom', ...
+    'remote_stress_MPa', [100; 0; 0], 'n_theta', 360);
+inB = inA;
+inB.rotation_deg = 0;
+
+rA = lekhnitskii_core(state.material, layupA, loads, inA);
+rB = lekhnitskii_core(state.material, layupB, loads, inB);
+
+verifyEqual(testCase, rA.Kt, rB.Kt, 'AbsTol', 1e-10);
+shiftedIdx = mod((0:359).' + phi, 360) + 1;
+verifyEqual(testCase, rA.stress_polar_MPa(shiftedIdx, 2), ...
+    rB.stress_polar_MPa(:, 2), 'AbsTol', 1e-10);
+verifyTrue(testCase, any(contains(rA.notes, 'rotated phi')));
+
+% phi = 0 reproduces unrotated result identically
+in0 = inA;
+in0.rotation_deg = 0;
+r0 = lekhnitskii_core(state.material, layupA, loads, in0);
+rNoPhi = rmfield(in0, 'rotation_deg');
+rRef = lekhnitskii_core(state.material, layupA, loads, rNoPhi);
+verifyEqual(testCase, r0.stress_polar_MPa, rRef.stress_polar_MPa, 'AbsTol', 0);
+end
+
+function testLekhnitskiiPhase4bInvalidInputs(testCase)
+state = AppState();
+loads = struct('N', [100; 0; 0], 'M', zeros(3, 1));
+base = struct('hole_type', 'elliptical', 'a_mm', 10, 'b_mm', 15, ...
+    'plate_width_mm', 60, 'd0_mm', 0, 'rotation_deg', 0, ...
+    'load_source', 'custom', 'remote_stress_MPa', [100; 0; 0], 'n_theta', 36);
+
+bad = cell(0, 1);
+c = base; c.a_mm = 0; bad{end + 1} = c;
+c = base; c.b_mm = -2; bad{end + 1} = c;
+c = base; c.plate_width_mm = 2 * base.b_mm; bad{end + 1} = c;
+c = base; c.plate_width_mm = base.b_mm; bad{end + 1} = c;
+c = base; c.plate_width_mm = NaN; bad{end + 1} = c;
+c = base; c.d0_mm = -0.1; bad{end + 1} = c;
+c = base; c.d0_mm = Inf; bad{end + 1} = c;
+c = base; c.rotation_deg = NaN; bad{end + 1} = c;
+c = base; c.hole_type = 'square'; bad{end + 1} = c;
+c = base; c.eval_points_mm = [5, 10]; bad{end + 1} = c; % (5/10)^2+(10/15)^2 = 0.69 < 1
+
+for k = 1:numel(bad)
+    verifyError(testCase, ...
+        @() lekhnitskii_core(state.material, state.layup, loads, bad{k}), ...
+        'CLTPlus:InvalidLekhnitskiiInput');
+end
+end
+
 function mat = makeSimpleMaterial(E11, E22, G12, v12)
 mat = struct( ...
     'E11', E11, 'E22', E22, 'G12', G12, 'v12', v12, ...

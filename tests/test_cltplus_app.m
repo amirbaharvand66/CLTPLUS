@@ -673,7 +673,7 @@ verifyEqual(testCase, inputPosition(3), 220, 'AbsTol', 2);
 
 tables = findall(app.ResultsPanel, 'Type', 'uitable');
 verifyEqual(testCase, numel(tables), 1);
-verifyEqual(testCase, size(tables(1).Data), [7, 5]);
+verifyEqual(testCase, size(tables(1).Data), [9, 5]);
 verifyEqual(testCase, tables(1).ColumnWidth, {'8x', '4x', '2x', '3x', '8x'});
 verifyEqual(testCase, tables(1).ColumnFormat, repmat({'char'}, 1, 5));
 tablePos = getpixelposition(tables(1), true);
@@ -735,7 +735,7 @@ verifyEqual(testCase, app.Results.remote_stress_MPa, expectedShared, 'AbsTol', 1
 app.InputControls.loadSource.Value = 'custom';
 srcCb = app.InputControls.loadSource.ValueChangedFcn;
 srcCb(app.InputControls.loadSource, []);
-app.InputControls.radius.Value = 25;
+app.InputControls.semiA.Value = 25;
 app.InputControls.remoteFields.sx.Value = 1;
 app.InputControls.remoteFields.sy.Value = 0;
 app.InputControls.remoteFields.txy.Value = 0;
@@ -744,7 +744,7 @@ app.InputControls.nTheta.Value = 180;
 app.run();
 
 verifyEqual(testCase, app.State.loads, originalLoads);
-verifyEqual(testCase, app.State.moduleInputs.lekhnitskii.radius_mm, 25);
+verifyEqual(testCase, app.State.moduleInputs.lekhnitskii.a_mm, 25);
 verifyEqual(testCase, app.State.moduleInputs.lekhnitskii.load_source, 'custom');
 verifyEqual(testCase, app.State.moduleInputs.lekhnitskii.remote_stress_MPa, [1; 0; 0]);
 verifyEqual(testCase, app.State.moduleInputs.lekhnitskii.internal_pressure_MPa, 0.2);
@@ -753,7 +753,7 @@ verifyEqual(testCase, app.State.moduleInputs.lekhnitskii.n_theta, 180);
 % Switch away and back; verify moduleInputs persist in controls
 selectModule(app, 'clt-abd');
 selectModule(app, 'lekhnitskii');
-verifyEqual(testCase, app.InputControls.radius.Value, 25);
+verifyEqual(testCase, app.InputControls.semiA.Value, 25);
 verifyEqual(testCase, app.InputControls.loadSource.Value, 'custom');
 verifyEqual(testCase, app.InputControls.remoteFields.sx.Value, 1);
 verifyEqual(testCase, app.InputControls.internalPressure.Value, 0.2);
@@ -767,7 +767,7 @@ cleanup = onCleanup(@() app.close());
 selectModule(app, 'lekhnitskii');
 previousState = app.State;
 
-app.InputControls.radius.Value = 0;
+app.InputControls.semiA.Value = 0;
 result = app.run();
 verifyFalse(testCase, isfield(result, 'Kt'));
 verifyEqual(testCase, app.State, previousState);
@@ -807,6 +807,72 @@ verifyFalse(testCase, contains(lower(app.StatusLine.Text), 'error'));
 theoryText = strjoin(string(app.TheoryText.Value(:)), newline);
 verifyTrue(testCase, contains(theoryText, 'solver_branch:'));
 verifyTrue(testCase, contains(theoryText, 'Characteristic quartic:'));
+end
+
+function testLekhnitskiiEllipticalFwcPscAndInvalidWidth(testCase)
+app = CLTPlusApp('Visible', 'off');
+cleanup = onCleanup(@() app.close());
+windowY = app.Figure.Position(2);
+app.Figure.Position = [-10000, windowY, 1280, 800];
+app.Figure.Visible = 'on';
+drawnow;
+
+selectModule(app, 'lekhnitskii');
+app.InputControls.holeType.Value = 'elliptical';
+htCb = app.InputControls.holeType.ValueChangedFcn;
+htCb(app.InputControls.holeType, []);
+app.InputControls.semiA.Value = 10;
+app.InputControls.semiB.Value = 20;
+app.InputControls.plateWidth.Value = '50';
+app.InputControls.d0.Value = 2;
+app.InputControls.rotation.Value = 15;
+app.InputControls.loadSource.Value = 'custom';
+srcCb = app.InputControls.loadSource.ValueChangedFcn;
+srcCb(app.InputControls.loadSource, []);
+app.InputControls.remoteFields.sx.Value = 100;
+app.InputControls.remoteFields.sy.Value = 0;
+app.InputControls.remoteFields.txy.Value = 0;
+app.run();
+drawnow;
+
+verifyFalse(testCase, contains(lower(app.StatusLine.Text), 'error'));
+verifyEqual(testCase, app.Results.hole_type, 'elliptical');
+verifyTrue(testCase, app.Results.psc.active);
+verifyEqual(testCase, app.Results.rotation_deg, 15);
+notesPanels = findall(app.ResultsPanel, 'Type', 'uipanel', ...
+    'Title', 'Notes & approximations');
+verifyEqual(testCase, notesPanels(1).Visible, matlab.lang.OnOffSwitchState.on);
+noteLabels = findall(notesPanels(1), 'Type', 'uilabel');
+verifySubstring(testCase, noteLabels(1).Text, 'FWC not applied');
+verifySubstring(testCase, noteLabels(1).Text, 'phi = 15');
+
+tables = findall(app.ResultsPanel, 'Type', 'uitable');
+verifyEqual(testCase, size(tables(1).Data), [9, 5]);
+verifyEqual(testCase, tables(1).ColumnWidth, {'8x', '4x', '2x', '3x', '8x'});
+tablePos = getpixelposition(tables(1), true);
+resultsPos = getpixelposition(app.ResultsPanel, true);
+verifyGreaterThanOrEqual(testCase, tablePos(3), resultsPos(3) - 20);
+
+app.TheoryToggle.Value = true;
+tCb = app.TheoryToggle.ValueChangedFcn;
+tCb(app.TheoryToggle, []);
+theoryText = strjoin(string(app.TheoryText.Value(:)), newline);
+verifyTrue(testCase, contains(theoryText, 'Tan 1988'));
+verifyTrue(testCase, contains(theoryText, 'psi = atan2'));
+
+% Invalid finite width W <= 2*b rejected and commits nothing
+committed = app.State;
+app.InputControls.plateWidth.Value = '30';
+resBad = app.run();
+verifyFalse(testCase, isfield(resBad, 'Kt'));
+verifyEqual(testCase, app.State, committed);
+verifySubstring(testCase, app.StatusLine.Text, '2*b');
+
+% Blank width parses as infinite plate
+app.InputControls.plateWidth.Value = '';
+resInf = app.run();
+verifyTrue(testCase, isinf(resInf.plate_width_mm));
+verifyFalse(testCase, contains(lower(app.StatusLine.Text), 'error'));
 end
 
 function selectModule(app, moduleId)
