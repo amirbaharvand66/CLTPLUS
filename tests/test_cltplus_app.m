@@ -775,6 +775,40 @@ verifyEmpty(testCase, app.ResultsPanel.Children);
 verifySubstring(testCase, app.StatusLine.Text, 'positive scalar');
 end
 
+function testLekhnitskiiSwitchFromFailureAndDropdown(testCase)
+app = CLTPlusApp('Visible', 'off');
+cleanup = onCleanup(@() app.close());
+windowY = app.Figure.Position(2);
+app.Figure.Position = [-10000, windowY, 1280, 800];
+app.Figure.Visible = 'on';
+drawnow;
+
+% Guard directly against a previous module's results struct passed to theory()
+selectModule(app, 'ply-stress-failure');
+failureResults = app.Results;
+placeholder = LekhnitskiiModule().theory(failureResults);
+verifyTrue(testCase, isfield(placeholder, 'equations'));
+verifyTrue(testCase, isfield(placeholder, 'assumptions'));
+verifyTrue(testCase, isfield(placeholder, 'intermediate'));
+verifyEmpty(testCase, fieldnames(placeholder.intermediate));
+
+% Switch to Lekhnitskii after running Ply stresses / Failure
+selectModule(app, 'lekhnitskii');
+drawnow;
+verifyFalse(testCase, contains(lower(app.StatusLine.Text), 'error'));
+verifyEqual(testCase, app.InputControls.loadSource.Items, {'Shared', 'Custom'});
+verifyEqual(testCase, app.InputControls.loadSource.ItemsData, {'shared', 'custom'});
+
+app.TheoryToggle.Value = true;
+callback = app.TheoryToggle.ValueChangedFcn;
+callback(app.TheoryToggle, []);
+drawnow;
+verifyFalse(testCase, contains(lower(app.StatusLine.Text), 'error'));
+theoryText = strjoin(string(app.TheoryText.Value(:)), newline);
+verifyTrue(testCase, contains(theoryText, 'solver_branch:'));
+verifyTrue(testCase, contains(theoryText, 'Characteristic quartic:'));
+end
+
 function selectModule(app, moduleId)
 app.Navigation.Value = moduleId;
 callback = app.Navigation.ValueChangedFcn;
