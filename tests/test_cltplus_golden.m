@@ -13,7 +13,8 @@ addpath( ...
     fullfile(repoRoot, 'micro_mech_prop'), ...
     fullfile(repoRoot, 'failure_criteria'), ...
     fullfile(repoRoot, 'moduli'), ...
-    fullfile(repoRoot, 'modules'));
+    fullfile(repoRoot, 'modules'), ...
+    fullfile(repoRoot, 'lekhnitskii'));
 end
 
 function teardownOnce(testCase)
@@ -536,6 +537,315 @@ verifyEqual(testCase, criteria.maximum_stress.mode, ...
     repmat({'None'}, numel(stress.ply_index), 1));
 verifyEqual(testCase, criteria.maximum_strain.mode, ...
     repmat({'None'}, numel(stress.ply_index), 1));
+end
+
+function testLekhnitskiiIsotropicKirschLimit(testCase)
+% Independent analytical anchors: Kirsch (1898), infinite isotropic plate.
+E = 70e3;
+nu = 0.3;
+G = E / (2 * (1 + nu));
+isoMat = makeSimpleMaterial(E, E, G, nu);
+layup = struct('angles_deg', 0, 'thickness_mm', 1.0);
+loads = struct('N', zeros(3, 1), 'M', zeros(3, 1));
+
+% Uniaxial tension sx = 1 MPa -> Kt = 3 at 90 deg, sigma_theta(0) = -1
+inputs = makeLekhInputs(10, 'custom', [1; 0; 0], 0, 360);
+res = lekhnitskii_core(isoMat, layup, loads, inputs);
+verifyEqual(testCase, res.solver_branch, 'isotropic');
+verifyFalse(testCase, isfield(res, 'warnings'));
+verifyEqual(testCase, res.Kt, 3.0, 'AbsTol', 1e-10);
+verifyEqual(testCase, res.stress_polar_MPa(res.theta_deg == 90, 2), 3.0, 'AbsTol', 1e-10);
+verifyEqual(testCase, res.stress_polar_MPa(res.theta_deg == 0, 2), -1.0, 'AbsTol', 1e-10);
+verifyLessThanOrEqual(testCase, max(abs(res.stress_polar_MPa(:, 1))), 1e-10);
+verifyLessThanOrEqual(testCase, max(abs(res.stress_polar_MPa(:, 3))), 1e-10);
+
+% Pure shear txy = 1 MPa -> Kt = 4 at 45/135/225/315 deg
+inputs.remote_stress_MPa = [0; 0; 1];
+resShear = lekhnitskii_core(isoMat, layup, loads, inputs);
+verifyEqual(testCase, resShear.Kt, 4.0, 'AbsTol', 1e-10);
+verifyEqual(testCase, resShear.stress_polar_MPa(resShear.theta_deg == 135, 2), 4.0, 'AbsTol', 1e-10);
+verifyEqual(testCase, resShear.stress_polar_MPa(resShear.theta_deg == 45, 2), -4.0, 'AbsTol', 1e-10);
+
+% Equibiaxial sx = sy = 1 MPa -> uniform hoop stress 2 MPa
+inputs.remote_stress_MPa = [1; 1; 0];
+resBiax = lekhnitskii_core(isoMat, layup, loads, inputs);
+verifyEqual(testCase, resBiax.Kt, 2.0, 'AbsTol', 1e-10);
+verifyEqual(testCase, resBiax.stress_polar_MPa(:, 2), 2.0 * ones(360, 1), 'AbsTol', 1e-10);
+
+% Quasi-isotropic [0/45/-45/90]s laminate
+state = AppState();
+inputs.remote_stress_MPa = [1; 0; 0];
+resQI = lekhnitskii_core(state.material, state.layup, loads, inputs);
+if resQI.intermediates.root_separation < resQI.intermediates.branch_threshold
+    verifyEqual(testCase, resQI.solver_branch, 'isotropic');
+else
+    verifyEqual(testCase, resQI.solver_branch, 'orthotropic');
+end
+verifyEqual(testCase, resQI.Kt, 3.0, 'AbsTol', 1e-8);
+verifyEqual(testCase, resQI.stress_polar_MPa(resQI.theta_deg == 0, 2), -1.0, 'AbsTol', 1e-8);
+verifyLessThanOrEqual(testCase, max(abs(resQI.stress_polar_MPa(:, 1))), 1e-8);
+verifyLessThanOrEqual(testCase, max(abs(resQI.stress_polar_MPa(:, 3))), 1e-8);
+end
+
+function testLekhnitskiiOrthotropicHoleEdge(testCase)
+% Independent analytical anchors: Lekhnitskii (1968), Sec. 37.
+% Closed-form formulas computed directly in code (no hardcoded decimals).
+layup = struct('angles_deg', 0, 'thickness_mm', 1.0);
+loads = struct('N', zeros(3, 1), 'M', zeros(3, 1));
+
+% Case 1: r < a (pure imaginary roots), standard carbon/epoxy UD [0]
+E1 = 145e3; E2 = 7e3; G12 = 3.5e3; v12 = 0.34;
+matImag = makeSimpleMaterial(E1, E2, G12, v12);
+inputs = makeLekhInputs(10, 'custom', [1; 0; 0], 0, 360);
+res = lekhnitskii_core(matImag, layup, loads, inputs);
+ktExact = 1 + sqrt(2 * (sqrt(E1 / E2) - v12) + E1 / G12);
+st0Exact = -sqrt(E2 / E1);
+verifyLessThan(testCase, res.intermediates.r_dir, res.intermediates.a_ang);
+verifyEqual(testCase, res.solver_branch, 'orthotropic');
+verifyEqual(testCase, res.Kt, ktExact, 'AbsTol', 1e-10);
+verifyEqual(testCase, res.stress_polar_MPa(res.theta_deg == 90, 2), ktExact, 'AbsTol', 1e-10);
+verifyEqual(testCase, res.stress_polar_MPa(res.theta_deg == 0, 2), st0Exact, 'AbsTol', 1e-10);
+verifyLessThanOrEqual(testCase, max(abs(res.stress_polar_MPa(:, 1))), 1e-10);
+verifyLessThanOrEqual(testCase, max(abs(res.stress_polar_MPa(:, 3))), 1e-10);
+
+% Case 2: r > a (complex roots), high shear modulus G12 = 20 GPa
+G12Complex = 20e3;
+matComplex = makeSimpleMaterial(E1, E2, G12Complex, v12);
+resComplex = lekhnitskii_core(matComplex, layup, loads, inputs);
+ktExactComplex = 1 + sqrt(2 * (sqrt(E1 / E2) - v12) + E1 / G12Complex);
+verifyGreaterThan(testCase, resComplex.intermediates.r_dir, resComplex.intermediates.a_ang);
+verifyEqual(testCase, resComplex.solver_branch, 'orthotropic');
+verifyEqual(testCase, resComplex.Kt, ktExactComplex, 'AbsTol', 1e-10);
+verifyEqual(testCase, resComplex.stress_polar_MPa(resComplex.theta_deg == 90, 2), ktExactComplex, 'AbsTol', 1e-10);
+verifyEqual(testCase, resComplex.stress_polar_MPa(resComplex.theta_deg == 0, 2), st0Exact, 'AbsTol', 1e-10);
+verifyLessThanOrEqual(testCase, max(abs(resComplex.stress_polar_MPa(:, 1))), 1e-10);
+verifyLessThanOrEqual(testCase, max(abs(resComplex.stress_polar_MPa(:, 3))), 1e-10);
+
+% Pure shear and biaxial traction-free checks for orthotropic plate
+for remote = {[0; 0; 1], [1; 1; 0]}
+    inputs.remote_stress_MPa = remote{1};
+    rCheck = lekhnitskii_core(matImag, layup, loads, inputs);
+    verifyLessThanOrEqual(testCase, max(abs(rCheck.stress_polar_MPa(:, 1))), 1e-10);
+    verifyLessThanOrEqual(testCase, max(abs(rCheck.stress_polar_MPa(:, 3))), 1e-10);
+end
+end
+
+function testLekhnitskiiGeneralAnisotropicAndFarField(testCase)
+% Off-axis symmetric laminate [30, 30] has B = 0 and nonzero S16, S26.
+state = AppState();
+layupAniso = struct('angles_deg', [30, 30], 'thickness_mm', [0.5, 0.5]);
+loads = struct('N', zeros(3, 1), 'M', zeros(3, 1));
+R = 10;
+farR = 100 * R;
+farAngles = [0; 30; 90; 135; 210];
+farPts = [farR * cosd(farAngles), farR * sind(farAngles)];
+remote = [100; -40; 25];
+
+inputs = makeLekhInputs(R, 'custom', remote, 0, 360);
+inputs.eval_points_mm = farPts;
+res = lekhnitskii_core(state.material, layupAniso, loads, inputs);
+
+verifyTrue(testCase, res.has_S16_S26);
+verifyFalse(testCase, res.is_unsymmetric_B);
+verifyEqual(testCase, res.solver_branch, 'anisotropic');
+scale = max(abs(remote));
+verifyLessThanOrEqual(testCase, max(abs(res.stress_polar_MPa(:, 1))), 1e-10 * scale);
+verifyLessThanOrEqual(testCase, max(abs(res.stress_polar_MPa(:, 3))), 1e-10 * scale);
+
+% Far-field recovery: high-orthotropy decay is O(E1/G12 * (R/r)^2)
+% Check RelTol = 5e-3 at r = 100*R and RelTol = 1e-3 at r = 500*R.
+farErr100 = max(abs(res.eval.stress_global_MPa - remote.'), [], 'all');
+verifyLessThanOrEqual(testCase, farErr100, 5e-3 * max(abs(remote)));
+
+farR500 = 500 * R;
+inputs.eval_points_mm = [farR500 * cosd(farAngles), farR500 * sind(farAngles)];
+res500 = lekhnitskii_core(state.material, layupAniso, loads, inputs);
+verifyLessThanOrEqual(testCase, ...
+    max(abs(res500.eval.stress_global_MPa - remote.'), [], 'all'), ...
+    1e-3 * max(abs(remote)));
+
+% Isotropic (r = 100*R, RelTol = 1e-3) and orthotropic (r = 500*R, RelTol = 1e-3)
+E = 70e3; nu = 0.3;
+isoMat = makeSimpleMaterial(E, E, E / (2 * (1 + nu)), nu);
+layup0 = struct('angles_deg', 0, 'thickness_mm', 1.0);
+inputs.eval_points_mm = farPts;
+resIso = lekhnitskii_core(isoMat, layup0, loads, inputs);
+verifyLessThanOrEqual(testCase, ...
+    max(abs(resIso.eval.stress_global_MPa - remote.'), [], 'all'), ...
+    1e-3 * max(abs(remote)));
+
+resOrtho100 = lekhnitskii_core(state.material, layup0, loads, inputs);
+verifyLessThanOrEqual(testCase, ...
+    max(abs(resOrtho100.eval.stress_global_MPa - remote.'), [], 'all'), ...
+    5e-3 * max(abs(remote)));
+inputs.eval_points_mm = [farR500 * cosd(farAngles), farR500 * sind(farAngles)];
+resOrtho500 = lekhnitskii_core(state.material, layup0, loads, inputs);
+verifyLessThanOrEqual(testCase, ...
+    max(abs(resOrtho500.eval.stress_global_MPa - remote.'), [], 'all'), ...
+    1e-3 * max(abs(remote)));
+
+% Unsymmetric laminate [0, 90] must prominently flag membrane-only approximation
+layupUnsym = struct('angles_deg', [0, 90], 'thickness_mm', [0.5, 0.5]);
+resUnsym = lekhnitskii_core(state.material, layupUnsym, loads, inputs);
+verifyTrue(testCase, resUnsym.is_unsymmetric_B);
+verifyTrue(testCase, any(contains(resUnsym.notes, 'Membrane-only approximation')));
+end
+
+function testLekhnitskiiInternalPressureAndScaleInvariance(testCase)
+% Lame (1852) superposition: p_i > 0 is outward pressure (sigma_r = -p_i).
+E = 70e3; nu = 0.3;
+isoMat = makeSimpleMaterial(E, E, E / (2 * (1 + nu)), nu);
+layup = struct('angles_deg', 0, 'thickness_mm', 1.0);
+loads = struct('N', zeros(3, 1), 'M', zeros(3, 1));
+p = 100;
+
+% Biaxial p with outward pressure p_i = p -> sigma_r = -p, sigma_theta = 3*p
+inputs = makeLekhInputs(10, 'custom', [p; p; 0], p, 360);
+res = lekhnitskii_core(isoMat, layup, loads, inputs);
+verifyEqual(testCase, res.stress_polar_MPa(:, 1), -p * ones(360, 1), 'AbsTol', 1e-10);
+verifyEqual(testCase, res.stress_polar_MPa(:, 2), 3 * p * ones(360, 1), 'AbsTol', 1e-10);
+verifyLessThanOrEqual(testCase, max(abs(res.stress_polar_MPa(:, 3))), 1e-10);
+
+% Biaxial p with tensile radial traction p_i = -p -> uniform stress p everywhere
+inputs.internal_pressure_MPa = -p;
+inputs.eval_points_mm = [30, 0; 0, 30; 21, 21];
+resUnif = lekhnitskii_core(isoMat, layup, loads, inputs);
+verifyEqual(testCase, resUnif.stress_polar_MPa(:, 1), p * ones(360, 1), 'AbsTol', 1e-10);
+verifyEqual(testCase, resUnif.stress_polar_MPa(:, 2), p * ones(360, 1), 'AbsTol', 1e-10);
+verifyEqual(testCase, resUnif.eval.stress_polar_MPa(:, 1), p * ones(3, 1), 'AbsTol', 1e-10);
+verifyEqual(testCase, resUnif.eval.stress_polar_MPa(:, 2), p * ones(3, 1), 'AbsTol', 1e-10);
+
+% Orthotropic pure internal pressure p_i = 50 -> sigma_r = -50 on edge
+state = AppState();
+inputsOrtho = makeLekhInputs(12, 'custom', [0; 0; 0], 50, 360);
+resP = lekhnitskii_core(state.material, layup, loads, inputsOrtho);
+verifyEqual(testCase, resP.stress_polar_MPa(:, 1), -50 * ones(360, 1), 'AbsTol', 1e-10);
+verifyLessThanOrEqual(testCase, max(abs(resP.stress_polar_MPa(:, 3))), 1e-10);
+
+% Full Fourier traction [Xc; Xs; Yc; Ys] matches uniform p_i
+inputsF = makeLekhInputs(12, 'custom', [0; 0; 0], 0, 360);
+inputsF.hole_traction_fourier_MPa = [50; 0; 0; 50];
+resF = lekhnitskii_core(state.material, layup, loads, inputsF);
+verifyEqual(testCase, resF.stress_polar_MPa, resP.stress_polar_MPa, 'AbsTol', 1e-10);
+
+% Scale invariance: doubling R keeps stresses/Kt/MoS identical, doubles displacement
+in1 = makeLekhInputs(10, 'custom', [120; -30; 15], 10, 180);
+in1.eval_points_mm = [20, 0; 15, 15];
+in2 = makeLekhInputs(20, 'custom', [120; -30; 15], 10, 180);
+in2.eval_points_mm = [40, 0; 30, 30];
+r1 = lekhnitskii_core(state.material, state.layup, loads, in1);
+r2 = lekhnitskii_core(state.material, state.layup, loads, in2);
+verifyEqual(testCase, r2.stress_global_MPa, r1.stress_global_MPa, 'AbsTol', 1e-12);
+verifyEqual(testCase, r2.Kt, r1.Kt, 'AbsTol', 1e-12);
+verifyEqual(testCase, r2.max_strain.margin_of_safety, ...
+    r1.max_strain.margin_of_safety, 'AbsTol', 1e-12);
+verifyEqual(testCase, r2.eval.stress_global_MPa, r1.eval.stress_global_MPa, 'AbsTol', 1e-12);
+verifyEqual(testCase, r2.displacement_mm, 2 * r1.displacement_mm, ...
+    'RelTol', 1e-12, 'AbsTol', 1e-12);
+end
+
+function testLekhnitskiiMatchesLegacyBaseline(testCase)
+% Captured compatibility baseline against legacy lekhnitskii/*.m helpers
+% (NOT an independently validated physical reference).
+assumeTrue(testCase, license('test', 'Symbolic_Toolbox') == 1, ...
+    'Legacy c_k_cal requires Symbolic Math Toolbox.');
+
+state = AppState();
+layup = struct( ...
+    'angles_deg', [45, -45, 90, 0, 0, 0, 0, 90, -45, 45], ...
+    'thickness_mm', 0.125 * ones(1, 10));
+loads = struct('N', zeros(3, 1), 'M', zeros(3, 1));
+p = [1; 1; 0];
+p_h = [0.5; 0; 0; 0.5];
+inputs = makeLekhInputs(1, 'custom', p, 0.5, 360);
+actual = lekhnitskii_core(state.material, layup, loads, inputs);
+
+[A, B, D] = abd(layup.thickness_mm, layup.angles_deg, ...
+    state.material.E11, state.material.E22, state.material.G12, state.material.v12);
+[a_inv, ~, ~, ~] = abd_inv(A, B, D);
+S = compliance_cal(sum(layup.thickness_mm), a_inv);
+[r, a_ang] = dir_ang_cal(S);
+[s_k, alpha, beta] = char_eqn_root(r, a_ang);
+h_k = h_k_cal(p, s_k);
+c_k = double(c_k_cal(p, p_h, s_k));
+
+% Sample non-axis points where legacy sign_func is well-behaved (r > a)
+sampleDeg = [15, 30, 45, 60, 120, 135, 150, 210, 225, 300, 315];
+for k = 1:numel(sampleDeg)
+    deg = sampleDeg(k);
+    x = cosd(deg);
+    y = sind(deg);
+    z_k = x + s_k * y;
+    delta = sqrt(z_k.^2 - s_k.^2 - 1);
+    sd = sign_func(deg, alpha, beta, x, y, delta);
+    d_phi = d_phi_cal(h_k, s_k, z_k, c_k, delta, sd);
+    sc = stress_car(s_k, d_phi);
+    sp = stress_polar(sc, deg).';
+    idx = find(actual.theta_deg == deg, 1);
+    verifyEqual(testCase, actual.stress_polar_MPa(idx, :), sp, ...
+        'AbsTol', 1e-8 * max(1, norm(sp)));
+end
+end
+
+function testLekhnitskiiMaxStrainMarginOfSafety(testCase)
+state = AppState();
+loads = struct('N', [-200; 200; -20], 'M', zeros(3, 1));
+inputs = makeLekhInputs(10, 'shared', [0; 0; 0], 0, 360);
+res = lekhnitskii_core(state.material, state.layup, loads, inputs);
+
+ms = res.max_strain;
+it = find(res.theta_deg == ms.critical_theta_deg, 1);
+ply = ms.critical_ply;
+R_mat = reuter_matrix();
+M_ply = transformation_matrix_plane_stress(state.layup.angles_deg(ply));
+el = (R_mat * M_ply / R_mat) * res.strain_global(it, :).';
+sl = res.intermediates.Q_MPa * el;
+crit = failure_criteria_core( ...
+    struct('local_stress_MPa', sl.', 'local_strain_engineering', el.'), ...
+    state.material);
+
+verifyEqual(testCase, ms.failure_index, crit.maximum_strain.failure_index, 'AbsTol', 1e-12);
+verifyEqual(testCase, ms.reserve_factor, crit.maximum_strain.reserve_factor, 'AbsTol', 1e-12);
+verifyEqual(testCase, ms.margin_of_safety, crit.maximum_strain.reserve_factor - 1, 'AbsTol', 1e-12);
+verifyEqual(testCase, ms.mode, crit.maximum_strain.mode{1});
+end
+
+function testLekhnitskiiRejectsInvalidInputs(testCase)
+state = AppState();
+loads = struct('N', [100; 0; 0], 'M', zeros(3, 1));
+base = makeLekhInputs(10, 'custom', [100; 0; 0], 0, 36);
+
+bad = cell(0, 1);
+c = base; c.radius_mm = 0; bad{end + 1} = c;
+c = base; c.radius_mm = -5; bad{end + 1} = c;
+c = base; c.n_theta = 8; bad{end + 1} = c;
+c = base; c.n_theta = 12.5; bad{end + 1} = c;
+c = base; c.internal_pressure_MPa = NaN; bad{end + 1} = c;
+c = base; c.remote_stress_MPa = [Inf; 0; 0]; bad{end + 1} = c;
+c = base; c.eval_points_mm = [5, 0]; bad{end + 1} = c;
+c = base; c.load_source = 'invalid'; bad{end + 1} = c;
+c = base; c.hole_traction_fourier_MPa = [1; 2; 3]; bad{end + 1} = c;
+
+for k = 1:numel(bad)
+    verifyError(testCase, ...
+        @() lekhnitskii_core(state.material, state.layup, loads, bad{k}), ...
+        'CLTPlus:InvalidLekhnitskiiInput');
+end
+end
+
+function mat = makeSimpleMaterial(E11, E22, G12, v12)
+mat = struct( ...
+    'E11', E11, 'E22', E22, 'G12', G12, 'v12', v12, ...
+    'Xt', 1500, 'Xc', 1000, 'Yt', 180, 'Yc', 240, 'S', 150);
+end
+
+function inputs = makeLekhInputs(R, loadSource, remoteStress, p_i, nTheta)
+inputs = struct( ...
+    'radius_mm', R, ...
+    'load_source', loadSource, ...
+    'remote_stress_MPa', remoteStress, ...
+    'internal_pressure_MPa', p_i, ...
+    'n_theta', nTheta);
 end
 
 function verifyAnalyticalInvariants(testCase, A, B, D, totalThickness, relTol, isQuasiIsotropic)
