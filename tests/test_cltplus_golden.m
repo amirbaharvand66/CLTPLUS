@@ -1311,6 +1311,109 @@ verifyError(testCase, @() abd_hybrid_core(dupMats, struct( ...
     'CLTPlus:InvalidMaterial');
 end
 
+function testHybridPlyStressAndWeakGlassGoverns(testCase)
+% Two-material cross-ply [C/0, G/90, G/90, C/0], membrane load Nx = 100 N/mm
+mats(1) = struct('id', 'carbon', 'name', 'Carbon/Epoxy', ...
+    'E11', 145e3, 'E22', 7e3, 'G12', 3.5e3, 'v12', 0.34, ...
+    'Xt', 1500, 'Xc', 1000, 'Yt', 180, 'Yc', 240, 'S', 150, ...
+    'rho_tonne_per_mm3', NaN);
+mats(2) = struct('id', 'glass', 'name', 'Glass/Epoxy', ...
+    'E11', 45e3, 'E22', 12e3, 'G12', 5e3, 'v12', 0.28, ...
+    'Xt', 120, 'Xc', 600, 'Yt', 20, 'Yc', 120, 'S', 60, ...
+    'rho_tonne_per_mm3', NaN);
+layup = struct( ...
+    'angles_deg', [0, 90, 90, 0], ...
+    'thickness_mm', 0.25 * ones(1, 4), ...
+    'material_ids', {{'carbon', 'glass', 'glass', 'carbon'}});
+loads = struct('N', [100; 0; 0], 'M', zeros(3, 1));
+
+stress = ply_stress_core(mats, layup, loads);
+verifyTrue(testCase, stress.is_hybrid);
+verifyEqual(testCase, stress.kappa0_per_mm, zeros(3, 1), 'AbsTol', 1e-12);
+[a_inv, ~, ~, ~] = abd_inv(stress.A, stress.B, stress.D);
+eps0Exact = a_inv * loads.N;
+verifyEqual(testCase, stress.epsilon0, eps0Exact, 'AbsTol', 1e-12 * max(1, norm(eps0Exact)));
+
+% Verify per-ply constitutive identity Q_k * eps_local = sigma_local
+for s = 1:numel(stress.ply_index)
+    ply = stress.ply_index(s);
+    expLocal = stress.Q_per_ply(:, :, ply) * stress.local_strain_engineering(s, :).';
+    verifyEqual(testCase, stress.local_stress_MPa(s, :).', expLocal, ...
+        'AbsTol', 1e-10 * max(1, norm(expLocal)));
+end
+
+% Strength-driven failure: symmetric [C/0, G/0, G/0, C/0] where Glass carries lower stress yet fails first
+layupPar = struct( ...
+    'angles_deg', [0, 0, 0, 0], ...
+    'thickness_mm', 0.25 * ones(1, 4), ...
+    'material_ids', {{'carbon', 'glass', 'glass', 'carbon'}});
+resFail = PlyStressFailureModule().run( ...
+    mats(1), layupPar, struct('N', [200; 0; 0], 'M', zeros(3, 1)), ...
+    struct('criterion', 'maximum_stress', 'materials', mats));
+sC = resFail.stress.local_stress_MPa(1, 1);
+sG = resFail.stress.local_stress_MPa(3, 1);
+verifyGreaterThan(testCase, sC, 2 * sG);
+verifyEqual(testCase, resFail.critical.material_id, 'glass');
+verifyEqual(testCase, resFail.critical.material_name, 'Glass/Epoxy');
+verifyEqual(testCase, resFail.critical.failure_index, sG / mats(2).Xt, 'AbsTol', 1e-10);
+verifySubstring(testCase, resFail.summary_text, 'Glass/Epoxy');
+
+% Unknown material_id rejected by ply_stress_core and lekhnitskii_core
+badLayup = layup;
+badLayup.material_ids{2} = 'missing';
+verifyError(testCase, @() ply_stress_core(mats, badLayup, loads), ...
+    'CLTPlus:InvalidLayup');
+verifyError(testCase, @() lekhnitskii_core(mats, badLayup, loads, ...
+    struct('radius_mm', 10, 'load_source', 'custom', 'remote_stress_MPa', [100; 0; 0])), ...
+    'CLTPlus:InvalidLayup');
+end
+
+function testHybridLekhnitskiiMatchesEffectiveModuliAndEdgeFpf(testCase)
+mats(1) = struct('id', 'carbon', 'name', 'Carbon/Epoxy', ...
+    'E11', 145e3, 'E22', 7e3, 'G12', 3.5e3, 'v12', 0.34, ...
+    'Xt', 1500, 'Xc', 1000, 'Yt', 180, 'Yc', 240, 'S', 150, ...
+    'rho_tonne_per_mm3', NaN);
+mats(2) = struct('id', 'glass', 'name', 'Glass/Epoxy', ...
+    'E11', 45e3, 'E22', 12e3, 'G12', 5e3, 'v12', 0.28, ...
+    'Xt', 100, 'Xc', 600, 'Yt', 20, 'Yc', 120, 'S', 60, ...
+    'rho_tonne_per_mm3', NaN);
+layup = struct( ...
+    'angles_deg', [0, 90, 90, 0], ...
+    'thickness_mm', 0.25 * ones(1, 4), ...
+    'material_ids', {{'carbon', 'glass', 'glass', 'carbon'}});
+loads = struct('N', [100; 0; 0], 'M', zeros(3, 1));
+inputs = struct('radius_mm', 10, 'load_source', 'shared', 'n_theta', 360);
+
+props = laminate_properties_core(mats, layup);
+lekh = lekhnitskii_core(mats, layup, loads, inputs);
+
+verifyTrue(testCase, lekh.is_hybrid);
+verifyEqual(testCase, lekh.effective.Ex_MPa, props.membrane.Ex_MPa, 'RelTol', 1e-12);
+verifyEqual(testCase, lekh.effective.Ey_MPa, props.membrane.Ey_MPa, 'RelTol', 1e-12);
+verifyEqual(testCase, lekh.effective.Gxy_MPa, props.membrane.Gxy_MPa, 'RelTol', 1e-12);
+verifyEqual(testCase, lekh.effective.nuxy, props.membrane.nuxy, 'AbsTol', 1e-12);
+verifyTrue(testCase, any(contains(lekh.notes, 'Hybrid laminate')));
+
+% Weak glass ply governs hole-edge FPF max-strain MoS
+ms = lekh.max_strain;
+verifyEqual(testCase, ms.critical_material_id, 'glass');
+verifyEqual(testCase, ms.critical_material_name, 'Glass/Epoxy');
+verifyEqual(testCase, ms.margin_of_safety, ms.reserve_factor - 1, 'AbsTol', 1e-12);
+
+% Independent cross-check with untouched failure_criteria_core using Glass strengths
+it = find(lekh.theta_deg == ms.critical_theta_deg, 1);
+ply = ms.critical_ply;
+R_mat = reuter_matrix();
+M_ply = transformation_matrix_plane_stress(layup.angles_deg(ply));
+el = (R_mat * M_ply / R_mat) * lekh.strain_global(it, :).';
+hybrid = abd_hybrid_core(mats, layup);
+sl = hybrid.Q_per_ply(:, :, ply) * el;
+crit = failure_criteria_core( ...
+    struct('local_stress_MPa', sl.', 'local_strain_engineering', el.'), mats(2));
+verifyEqual(testCase, ms.failure_index, crit.maximum_strain.failure_index, 'AbsTol', 1e-12);
+verifyEqual(testCase, ms.reserve_factor, crit.maximum_strain.reserve_factor, 'AbsTol', 1e-12);
+end
+
 function verifyAnalyticalInvariants(testCase, A, B, D, totalThickness, relTol, isQuasiIsotropic)
 % Independent laminate symmetry/balance checks, not derived from golden values.
 scaleA = max(1, norm(A, 'fro'));
