@@ -48,9 +48,17 @@ verifyFalse(testCase, isempty(failureIndex));
 verifyEqual(testCase, registry(failureIndex).courseOrder, 3);
 verifyTrue(testCase, isa( ...
     registry(failureIndex).constructor(), 'PlyStressFailureModule'));
+
+lekhIndex = find(strcmp({registry.id}, 'lekhnitskii'), 1);
+verifyFalse(testCase, isempty(lekhIndex));
+verifyEqual(testCase, registry(lekhIndex).title, 'Hole stress (Lekhnitskii)');
+verifyEqual(testCase, registry(lekhIndex).courseOrder, 4);
+verifyTrue(testCase, isa( ...
+    registry(lekhIndex).constructor(), 'LekhnitskiiModule'));
+
 orderedRegistry = registry(sort([registry.courseOrder]));
 verifyEqual(testCase, {orderedRegistry.id}, ...
-    {'micromechanics', 'clt-abd', 'ply-stress-failure'});
+    {'micromechanics', 'clt-abd', 'ply-stress-failure', 'lekhnitskii'});
 end
 
 function testDefaultStateIsValid(testCase)
@@ -638,6 +646,133 @@ app.InputControls.plyTable.Data(1, 3) = 0;
 result = app.run();
 verifyFalse(testCase, isfield(result, 'A'));
 verifySubstring(testCase, app.StatusLine.Text, 'positive millimetres');
+end
+
+function testLekhnitskiiRendersPlotsTableAndTheoryAt1280x800(testCase)
+app = CLTPlusApp('Visible', 'off');
+cleanup = onCleanup(@() app.close());
+windowY = app.Figure.Position(2);
+app.Figure.Position = [-10000, windowY, 1280, 800];
+app.Figure.Visible = 'on';
+drawnow;
+
+selectModule(app, 'lekhnitskii');
+verifyTrue(testCase, isa(app.ActiveModule, 'LekhnitskiiModule'));
+verifyFalse(testCase, isfield(app.Results, 'warnings'));
+verifyFalse(testCase, contains(lower(app.StatusLine.Text), 'error'));
+verifySubstring(testCase, app.StatusLine.Text, 'Hole stress (Lekhnitskii)');
+verifyFalse(testCase, contains(app.StatusLine.Text, 'ABD calculation completed'));
+
+app.Figure.Position = [-10000, windowY, 1279, 799];
+drawnow;
+app.Figure.Position = [-10000, windowY, 1280, 800];
+drawnow;
+
+inputPosition = getpixelposition(app.InputsPanel, true);
+verifyEqual(testCase, inputPosition(3), 220, 'AbsTol', 2);
+
+tables = findall(app.ResultsPanel, 'Type', 'uitable');
+verifyEqual(testCase, numel(tables), 1);
+verifyEqual(testCase, size(tables(1).Data), [7, 5]);
+verifyEqual(testCase, tables(1).ColumnWidth, {'8x', '4x', '2x', '3x', '8x'});
+verifyEqual(testCase, tables(1).ColumnFormat, repmat({'char'}, 1, 5));
+tablePos = getpixelposition(tables(1), true);
+resultsPos = getpixelposition(app.ResultsPanel, true);
+verifyGreaterThanOrEqual(testCase, tablePos(3), resultsPos(3) - 20);
+
+axesHandles = findall(app.ResultsPanel, 'Type', 'axes');
+verifyEqual(testCase, numel(axesHandles), 2);
+for k = 1:numel(axesHandles)
+    axPos = getpixelposition(axesHandles(k), true);
+    verifyTrue(testCase, all(axPos(3:4) > 0));
+    lines = findall(axesHandles(k), 'Type', 'line');
+    verifyGreaterThanOrEqual(testCase, numel(lines), 2);
+end
+
+app.TheoryToggle.Value = true;
+callback = app.TheoryToggle.ValueChangedFcn;
+callback(app.TheoryToggle, []);
+theoryText = strjoin(string(app.TheoryText.Value(:)), newline);
+verifyTrue(testCase, contains(theoryText, 'solver_branch:'));
+verifyTrue(testCase, contains(theoryText, 'root_separation:'));
+verifyTrue(testCase, contains(theoryText, 'p_i > 0'));
+verifyTrue(testCase, contains(theoryText, 'S_per_MPa:'));
+
+% Maximized size check
+app.Figure.Position = [-10000, windowY, 1600, 1000];
+drawnow;
+maxTablePos = getpixelposition(tables(1), true);
+maxResultsPos = getpixelposition(app.ResultsPanel, true);
+verifyGreaterThanOrEqual(testCase, maxTablePos(3), maxResultsPos(3) - 20);
+end
+
+function testLekhnitskiiUnsymmetricNoteShownInResults(testCase)
+app = CLTPlusApp('Visible', 'off');
+cleanup = onCleanup(@() app.close());
+selectModule(app, 'clt-abd');
+app.InputControls.plyTable.Data = [1, 0, 0.5; 2, 90, 0.5];
+app.run();
+
+selectModule(app, 'lekhnitskii');
+verifyTrue(testCase, app.Results.is_unsymmetric_B);
+notesPanels = findall(app.ResultsPanel, 'Type', 'uipanel', ...
+    'Title', 'Notes & approximations');
+verifyEqual(testCase, numel(notesPanels), 1);
+verifyEqual(testCase, notesPanels(1).Visible, matlab.lang.OnOffSwitchState.on);
+noteLabels = findall(notesPanels(1), 'Type', 'uilabel');
+verifySubstring(testCase, noteLabels(1).Text, 'Membrane-only approximation');
+end
+
+function testLekhnitskiiCustomLoadsAndModuleInputsPersistence(testCase)
+app = CLTPlusApp('Visible', 'off');
+cleanup = onCleanup(@() app.close());
+selectModule(app, 'lekhnitskii');
+originalLoads = app.State.loads;
+expectedShared = originalLoads.N / sum(app.State.layup.thickness_mm);
+verifyEqual(testCase, app.Results.remote_stress_MPa, expectedShared, 'AbsTol', 1e-12);
+
+% Switch to custom stress and verify shared loads stay untouched
+app.InputControls.loadSource.Value = 'custom';
+srcCb = app.InputControls.loadSource.ValueChangedFcn;
+srcCb(app.InputControls.loadSource, []);
+app.InputControls.radius.Value = 25;
+app.InputControls.remoteFields.sx.Value = 1;
+app.InputControls.remoteFields.sy.Value = 0;
+app.InputControls.remoteFields.txy.Value = 0;
+app.InputControls.internalPressure.Value = 0.2;
+app.InputControls.nTheta.Value = 180;
+app.run();
+
+verifyEqual(testCase, app.State.loads, originalLoads);
+verifyEqual(testCase, app.State.moduleInputs.lekhnitskii.radius_mm, 25);
+verifyEqual(testCase, app.State.moduleInputs.lekhnitskii.load_source, 'custom');
+verifyEqual(testCase, app.State.moduleInputs.lekhnitskii.remote_stress_MPa, [1; 0; 0]);
+verifyEqual(testCase, app.State.moduleInputs.lekhnitskii.internal_pressure_MPa, 0.2);
+verifyEqual(testCase, app.State.moduleInputs.lekhnitskii.n_theta, 180);
+
+% Switch away and back; verify moduleInputs persist in controls
+selectModule(app, 'clt-abd');
+selectModule(app, 'lekhnitskii');
+verifyEqual(testCase, app.InputControls.radius.Value, 25);
+verifyEqual(testCase, app.InputControls.loadSource.Value, 'custom');
+verifyEqual(testCase, app.InputControls.remoteFields.sx.Value, 1);
+verifyEqual(testCase, app.InputControls.internalPressure.Value, 0.2);
+verifyEqual(testCase, app.InputControls.nTheta.Value, 180);
+verifyEqual(testCase, app.State.loads, originalLoads);
+end
+
+function testLekhnitskiiInvalidInputDoesNotCommitState(testCase)
+app = CLTPlusApp('Visible', 'off');
+cleanup = onCleanup(@() app.close());
+selectModule(app, 'lekhnitskii');
+previousState = app.State;
+
+app.InputControls.radius.Value = 0;
+result = app.run();
+verifyFalse(testCase, isfield(result, 'Kt'));
+verifyEqual(testCase, app.State, previousState);
+verifyEmpty(testCase, app.ResultsPanel.Children);
+verifySubstring(testCase, app.StatusLine.Text, 'positive scalar');
 end
 
 function selectModule(app, moduleId)
