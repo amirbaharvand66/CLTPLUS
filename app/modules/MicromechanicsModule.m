@@ -11,9 +11,9 @@ classdef MicromechanicsModule
         function controls = buildInputs(~, parent, state, runCallback)
             saved = state.moduleInputs.micromechanics;
 
-            layout = uigridlayout(parent, [16, 2]);
+            layout = uigridlayout(parent, [17, 2]);
             layout.RowHeight = {22, 24, 24, 24, 24, 24, 22, ...
-                24, 24, 24, 24, 24, 24, 26, 32, 32};
+                24, 24, 24, 24, 24, 24, 26, 26, 30, 30};
             layout.ColumnWidth = {106, '1x'};
             layout.Padding = [6, 6, 6, 6];
             layout.RowSpacing = 2;
@@ -81,17 +81,30 @@ classdef MicromechanicsModule
             controls.method.Layout.Row = 14;
             controls.method.Layout.Column = 2;
 
+            targetLabel = uilabel(layout, 'Text', 'Target mat.');
+            targetLabel.Layout.Row = 15;
+            targetLabel.Layout.Column = 1;
+            matNames = {state.materials.name};
+            matIds = {state.materials.id};
+            controls.targetMaterial = uidropdown(layout, ...
+                'Items', matNames, ...
+                'ItemsData', matIds, ...
+                'Value', matIds{1}, ...
+                'Tooltip', 'Library material updated when Apply is clicked (preserves strengths).');
+            controls.targetMaterial.Layout.Row = 15;
+            controls.targetMaterial.Layout.Column = 2;
+
             controls.applyButton = uibutton(layout, ...
                 'Text', 'Apply to shared material', ...
                 'ButtonPushedFcn', @applyToSharedMaterial);
-            controls.applyButton.Layout.Row = 15;
+            controls.applyButton.Layout.Row = 16;
             controls.applyButton.Layout.Column = [1, 2];
             controls.applyButton.UserData = false;
 
             runButton = uibutton(layout, ...
                 'Text', 'Run comparison', ...
                 'ButtonPushedFcn', @(~, ~) runCallback());
-            runButton.Layout.Row = 16;
+            runButton.Layout.Row = 17;
             runButton.Layout.Column = [1, 2];
 
             function refreshDerivedG(~, ~)
@@ -129,12 +142,14 @@ classdef MicromechanicsModule
             vf = controls.VfPercent.Value / 100;
             method = char(controls.method.Value);
 
+            targetId = char(controls.targetMaterial.Value);
             inputs = struct( ...
                 'fiber', fiber, ...
                 'resin', resin, ...
                 'Vf_fraction', vf, ...
                 'xi_dimensionless', controls.xi.Value, ...
                 'method', method, ...
+                'targetMaterialId', targetId, ...
                 'applyRequested', applyRequested);
             inputs.moduleState = struct( ...
                 'fiber', fiber, ...
@@ -146,6 +161,22 @@ classdef MicromechanicsModule
 
         function results = run(~, ~, ~, ~, inputs)
             results = micromechanics_core(inputs);
+            if isfield(inputs, 'applyRequested') && inputs.applyRequested && ...
+                    isfield(inputs, 'materials') && isfield(inputs, 'targetMaterialId')
+                mats = inputs.materials;
+                idx = find(strcmp({mats.id}, char(inputs.targetMaterialId)), 1);
+                if ~isempty(idx)
+                    mats(idx).E11 = results.selected.E11_MPa;
+                    mats(idx).E22 = results.selected.E22_MPa;
+                    mats(idx).G12 = results.selected.G12_MPa;
+                    mats(idx).v12 = results.selected.v12_dimensionless;
+                    mats(idx).rho_tonne_per_mm3 = results.selected.rho_tonne_per_mm3;
+                    results.stateUpdates.materials = mats;
+                    if idx ~= 1 && isfield(results.stateUpdates, 'material')
+                        results.stateUpdates = rmfield(results.stateUpdates, 'material');
+                    end
+                end
+            end
         end
 
         function view = buildResults(~, parent, results)
