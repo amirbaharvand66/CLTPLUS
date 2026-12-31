@@ -9,58 +9,108 @@ classdef CltAbdModule
         end
 
         function controls = buildInputs(~, parent, state, runCallback)
-            layout = uigridlayout(parent, [14, 2]);
-            layout.RowHeight = [{24}, repmat({26}, 1, 9), {24, '1x', 34, 34}];
-            layout.ColumnWidth = {'fit', '1x'};
-            layout.Padding = [8, 8, 8, 8];
-            layout.RowSpacing = 4;
+            if isfield(state, 'materials') && ~isempty(state.materials)
+                library = state.materials;
+            else
+                m = state.material;
+                m.id = 'mat1';
+                m.name = 'Material 1';
+                m.rho_tonne_per_mm3 = NaN;
+                library = m;
+            end
+            activeIdx = 1;
+            nextMatNum = numel(library) + 1;
 
-            header = uilabel(layout, 'Text', 'Material properties', 'FontWeight', 'bold');
+            layout = uigridlayout(parent, [16, 2]);
+            layout.RowHeight = [{22, 24, 24, 24}, repmat({22}, 1, 9), {'1x', 28, 32}];
+            layout.ColumnWidth = {104, '1x'};
+            layout.Padding = [6, 6, 6, 6];
+            layout.RowSpacing = 2;
+            layout.ColumnSpacing = 3;
+
+            header = uilabel(layout, 'Text', 'Material library', 'FontWeight', 'bold');
             header.Layout.Row = 1;
             header.Layout.Column = [1, 2];
 
+            selLabel = uilabel(layout, 'Text', 'Active mat.');
+            selLabel.Layout.Row = 2;
+            selLabel.Layout.Column = 1;
+            controls.materialSelector = uidropdown(layout, ...
+                'Items', {library.name}, ...
+                'ItemsData', {library.id}, ...
+                'Value', library(activeIdx).id);
+            controls.materialSelector.Layout.Row = 2;
+            controls.materialSelector.Layout.Column = 2;
+
+            nameLabel = uilabel(layout, 'Text', 'Name');
+            nameLabel.Layout.Row = 3;
+            nameLabel.Layout.Column = 1;
+            controls.materialName = uieditfield(layout, 'text', ...
+                'Value', library(activeIdx).name);
+            controls.materialName.Layout.Row = 3;
+            controls.materialName.Layout.Column = 2;
+
+            matButtons = uigridlayout(layout, [1, 2]);
+            matButtons.Layout.Row = 4;
+            matButtons.Layout.Column = [1, 2];
+            matButtons.ColumnWidth = {'1x', '1x'};
+            matButtons.Padding = [0, 0, 0, 0];
+            addMatBtn = uibutton(matButtons, 'Text', 'Add mat.', ...
+                'ButtonPushedFcn', @addMaterial);
+            removeMatBtn = uibutton(matButtons, 'Text', 'Del mat.', ...
+                'ButtonPushedFcn', @removeMaterial);
+            addMatBtn.Layout.Column = 1;
+            removeMatBtn.Layout.Column = 2;
+
             fieldNames = {'E11', 'E22', 'G12', 'v12', 'Xt', 'Xc', 'Yt', 'Yc', 'S'};
-            fieldUnits = {'MPa', 'MPa', 'MPa', 'dimensionless', ...
+            fieldUnits = {'MPa', 'MPa', 'MPa', '-', ...
                 'MPa', 'MPa', 'MPa', 'MPa', 'MPa'};
             controls.materialFields = struct();
             for k = 1:numel(fieldNames)
-                row = k + 1;
+                row = k + 4;
                 label = uilabel(layout, ...
                     'Text', [fieldNames{k}, ' (', fieldUnits{k}, ')']);
                 label.Layout.Row = row;
                 label.Layout.Column = 1;
                 if strcmp(fieldNames{k}, 'E11')
                     field = uieditfield(layout, 'numeric', ...
-                        'Value', state.material.(fieldNames{k}), ...
+                        'Value', library(activeIdx).(fieldNames{k}), ...
                         'ValueDisplayFormat', '%.15g');
                 else
                     field = uieditfield(layout, 'numeric', ...
-                        'Value', state.material.(fieldNames{k}));
+                        'Value', library(activeIdx).(fieldNames{k}));
                 end
                 field.Layout.Row = row;
                 field.Layout.Column = 2;
                 controls.materialFields.(fieldNames{k}) = field;
             end
 
-            plyHeader = uilabel(layout, 'Text', 'Ply table', 'FontWeight', 'bold');
-            plyHeader.Layout.Row = 11;
-            plyHeader.Layout.Column = [1, 2];
-
-            plyData = [(1:numel(state.layup.angles_deg)).', ...
-                state.layup.angles_deg(:), state.layup.thickness_mm(:)];
+            nPlies = numel(state.layup.angles_deg);
+            if isfield(state.layup, 'material_ids') && numel(state.layup.material_ids) == nPlies
+                plyMatIds = reshape(cellstr(state.layup.material_ids), nPlies, 1);
+            else
+                plyMatIds = repmat({library(1).id}, nPlies, 1);
+            end
+            plyData = cell(nPlies, 4);
+            for p = 1:nPlies
+                plyData{p, 1} = p;
+                plyData{p, 2} = state.layup.angles_deg(p);
+                plyData{p, 3} = state.layup.thickness_mm(p);
+                plyData{p, 4} = plyMatIds{p};
+            end
             controls.plyTable = uitable(layout, ...
                 'Data', plyData, ...
-                'ColumnName', {'Ply', sprintf('Angle\n(deg)'), ...
-                    sprintf('Thickness\n(mm)')}, ...
-                'ColumnWidth', {'1x', '2x', '3x'}, ...
+                'ColumnName', {'Ply', sprintf('Ang\n(deg)'), ...
+                    sprintf('t\n(mm)'), 'Mat'}, ...
+                'ColumnWidth', {'1x', '2x', '2x', '2x'}, ...
                 'RowName', [], ...
-                'ColumnEditable', [false, true, true], ...
-                'ColumnFormat', {'numeric', 'numeric', 'numeric'});
-            controls.plyTable.Layout.Row = 12;
+                'ColumnEditable', [false, true, true, true], ...
+                'ColumnFormat', {'numeric', 'numeric', 'numeric', {library.id}});
+            controls.plyTable.Layout.Row = 14;
             controls.plyTable.Layout.Column = [1, 2];
 
             plyButtons = uigridlayout(layout, [1, 2]);
-            plyButtons.Layout.Row = 13;
+            plyButtons.Layout.Row = 15;
             plyButtons.Layout.Column = [1, 2];
             plyButtons.ColumnWidth = {'1x', '1x'};
             plyButtons.Padding = [0, 0, 0, 0];
@@ -74,11 +124,105 @@ classdef CltAbdModule
             runButton = uibutton(layout, ...
                 'Text', 'Run ABD', ...
                 'ButtonPushedFcn', @(~, ~) runCallback());
-            runButton.Layout.Row = 14;
+            runButton.Layout.Row = 16;
             runButton.Layout.Column = [1, 2];
 
+            controls.materialSelector.UserData = struct( ...
+                'library', library, 'activeIdx', activeIdx);
             selectedRows = [];
             controls.plyTable.CellSelectionCallback = @selectRows;
+            controls.materialSelector.ValueChangedFcn = @switchMaterial;
+            controls.materialName.ValueChangedFcn = @renameMaterial;
+            for k = 1:numel(fieldNames)
+                controls.materialFields.(fieldNames{k}).ValueChangedFcn = @(~, ~) saveActive();
+            end
+
+            function saveActive()
+                store = controls.materialSelector.UserData;
+                idx = store.activeIdx;
+                newName = strtrim(char(controls.materialName.Value));
+                if ~isempty(newName)
+                    store.library(idx).name = newName;
+                end
+                for f = 1:numel(fieldNames)
+                    fn = fieldNames{f};
+                    store.library(idx).(fn) = controls.materialFields.(fn).Value;
+                end
+                controls.materialSelector.UserData = store;
+                controls.materialSelector.Items = {store.library.name};
+            end
+
+            function loadActive(idx)
+                store = controls.materialSelector.UserData;
+                store.activeIdx = idx;
+                controls.materialSelector.UserData = store;
+                entry = store.library(idx);
+                controls.materialSelector.Items = {store.library.name};
+                controls.materialSelector.ItemsData = {store.library.id};
+                controls.materialSelector.Value = entry.id;
+                controls.materialName.Value = entry.name;
+                for f = 1:numel(fieldNames)
+                    fn = fieldNames{f};
+                    controls.materialFields.(fn).Value = entry.(fn);
+                end
+                controls.plyTable.ColumnFormat = { ...
+                    'numeric', 'numeric', 'numeric', {store.library.id}};
+            end
+
+            function switchMaterial(source, ~)
+                saveActive();
+                store = controls.materialSelector.UserData;
+                newIdx = find(strcmp({store.library.id}, char(source.Value)), 1);
+                if ~isempty(newIdx)
+                    loadActive(newIdx);
+                end
+            end
+
+            function renameMaterial(~, ~)
+                saveActive();
+            end
+
+            function addMaterial(~, ~)
+                saveActive();
+                store = controls.materialSelector.UserData;
+                while any(strcmp({store.library.id}, sprintf('mat%d', nextMatNum)))
+                    nextMatNum = nextMatNum + 1;
+                end
+                newEntry = store.library(store.activeIdx);
+                newEntry.id = sprintf('mat%d', nextMatNum);
+                newEntry.name = sprintf('Material %d', nextMatNum);
+                newEntry.rho_tonne_per_mm3 = NaN;
+                nextMatNum = nextMatNum + 1;
+                store.library(end + 1) = newEntry;
+                controls.materialSelector.UserData = store;
+                loadActive(numel(store.library));
+            end
+
+            function removeMaterial(~, ~)
+                store = controls.materialSelector.UserData;
+                if numel(store.library) <= 1
+                    uialert(ancestor(parent, 'figure'), ...
+                        'At least one material must remain in the library.', ...
+                        'Cannot remove material');
+                    return
+                end
+                delId = store.library(store.activeIdx).id;
+                data = controls.plyTable.Data;
+                if ~isempty(data)
+                    usedIdx = find(strcmp(cellstr(data(:, 4)), delId));
+                    if ~isempty(usedIdx)
+                        uialert(ancestor(parent, 'figure'), ...
+                            sprintf('Material %s is still assigned to plies [%s].', ...
+                                delId, num2str(usedIdx(:).')), ...
+                            'Material in use');
+                        return
+                    end
+                end
+                store.library(store.activeIdx) = [];
+                newIdx = min(store.activeIdx, numel(store.library));
+                controls.materialSelector.UserData = store;
+                loadActive(newIdx);
+            end
 
             function selectRows(~, event)
                 if isempty(event.Indices)
@@ -90,10 +234,15 @@ classdef CltAbdModule
 
             function addPly(~, ~)
                 data = controls.plyTable.Data;
+                store = controls.materialSelector.UserData;
+                curId = store.library(store.activeIdx).id;
                 if isempty(data)
-                    data = zeros(0, 3);
+                    data = cell(0, 4);
+                elseif isnumeric(data)
+                    data = num2cell(data);
                 end
-                data(end + 1, :) = [size(data, 1) + 1, 0, 0.125];
+                nextRow = size(data, 1) + 1;
+                data(nextRow, :) = {nextRow, 0, 0.125, curId};
                 controls.plyTable.Data = data;
             end
 
@@ -108,9 +257,11 @@ classdef CltAbdModule
                 selectedRows = selectedRows(selectedRows >= 1 & selectedRows <= size(data, 1));
                 data(selectedRows, :) = [];
                 if ~isempty(data)
-                    data(:, 1) = (1:size(data, 1)).';
+                    for r = 1:size(data, 1)
+                        data{r, 1} = r;
+                    end
                 else
-                    data = zeros(0, 3);
+                    data = cell(0, 4);
                 end
                 controls.plyTable.Data = data;
                 selectedRows = [];
@@ -118,33 +269,49 @@ classdef CltAbdModule
         end
 
         function inputs = readInputs(~, controls)
-            inputs.material = struct();
+            store = controls.materialSelector.UserData;
+            library = store.library;
+            idx = store.activeIdx;
+            newName = strtrim(char(controls.materialName.Value));
+            if ~isempty(newName)
+                library(idx).name = newName;
+            end
             names = fieldnames(controls.materialFields);
             for k = 1:numel(names)
-                inputs.material.(names{k}) = controls.materialFields.(names{k}).Value;
+                fn = names{k};
+                library(idx).(fn) = controls.materialFields.(fn).Value;
             end
+            store.library = library;
+            controls.materialSelector.UserData = store;
+            controls.materialSelector.Items = {library.name};
+
+            inputs.materials = library;
+            inputs.material = struct( ...
+                'E11', library(1).E11, 'E22', library(1).E22, ...
+                'G12', library(1).G12, 'v12', library(1).v12, ...
+                'Xt', library(1).Xt, 'Xc', library(1).Xc, ...
+                'Yt', library(1).Yt, 'Yc', library(1).Yc, 'S', library(1).S);
 
             data = controls.plyTable.Data;
-            if iscell(data)
-                numericData = nan(size(data));
-                for row = 1:size(data, 1)
-                    for column = 1:size(data, 2)
-                        value = data{row, column};
-                        if isnumeric(value) && isscalar(value)
-                            numericData(row, column) = value;
-                        elseif ischar(value) || (isstring(value) && isscalar(value))
-                            numericData(row, column) = str2double(value);
-                        end
-                    end
-                end
-                data = numericData;
+            if isnumeric(data)
+                data = num2cell(data);
             end
-            if ~isnumeric(data) || size(data, 2) ~= 3
+            if ~iscell(data) || size(data, 2) ~= 4
                 error('CLTPlus:InvalidPlyTable', ...
-                    'Ply table must contain ply, angle (deg), and thickness (mm) columns.');
+                    'Ply table must contain ply, angle (deg), thickness (mm), and material columns.');
             end
-            inputs.layup.angles_deg = data(:, 2).';
-            inputs.layup.thickness_mm = data(:, 3).';
+            nRows = size(data, 1);
+            angles = nan(1, nRows);
+            thicknesses = nan(1, nRows);
+            matIds = cell(1, nRows);
+            for row = 1:nRows
+                angles(row) = parseNumericCell(data{row, 2});
+                thicknesses(row) = parseNumericCell(data{row, 3});
+                matIds{row} = strtrim(char(string(data{row, 4})));
+            end
+            inputs.layup.angles_deg = angles;
+            inputs.layup.thickness_mm = thicknesses;
+            inputs.layup.material_ids = matIds;
         end
 
         function results = run(~, material, layup, loads, inputs)
@@ -152,63 +319,17 @@ classdef CltAbdModule
                 error('CLTPlus:InvalidState', ...
                     'Material, layup, loads, and inputs must be structs.');
             end
-            materialFields = {'E11', 'E22', 'G12', 'v12', 'Xt', 'Xc', 'Yt', 'Yc', 'S'};
-            for k = 1:numel(materialFields)
-                name = materialFields{k};
-                if ~isfield(material, name) || ~isnumeric(material.(name)) || ...
-                        ~isreal(material.(name)) || ~isscalar(material.(name)) || ...
-                        ~isfinite(material.(name))
-                    error('CLTPlus:InvalidMaterial', ...
-                        'Material field %s must be a finite real scalar.', name);
-                end
+            if isfield(inputs, 'materials') && ~isempty(inputs.materials)
+                results = laminate_properties_core(inputs.materials, layup);
+            else
+                results = laminate_properties_core(material, layup);
             end
-            positiveFields = {'E11', 'E22', 'G12', 'Xt', 'Xc', 'Yt', 'Yc', 'S'};
-            for k = 1:numel(positiveFields)
-                name = positiveFields{k};
-                if material.(name) <= 0
-                    error('CLTPlus:InvalidMaterial', ...
-                        'Material field %s must be greater than zero.', name);
-                end
-            end
-            v21 = material.E22 / material.E11 * material.v12;
-            if 1 - v21 * material.v12 <= 0
-                error('CLTPlus:InvalidMaterial', ...
-                    'Material Poisson ratio v12 must satisfy 1 - v12*v21 > 0.');
-            end
-
-            requiredLayupFields = {'angles_deg', 'thickness_mm'};
-            for k = 1:numel(requiredLayupFields)
-                if ~isfield(layup, requiredLayupFields{k})
-                    error('CLTPlus:InvalidLayup', ...
-                        'Layup is missing field %s.', requiredLayupFields{k});
-                end
-            end
-            theta = layup.angles_deg;
-            thickness = layup.thickness_mm;
-            if ~isnumeric(theta) || ~isreal(theta) || ~isvector(theta) || ...
-                    isempty(theta) || any(~isfinite(theta))
-                error('CLTPlus:InvalidLayup', ...
-                    'Ply angles must be a nonempty vector of finite real degrees.');
-            end
-            if ~isnumeric(thickness) || ~isreal(thickness) || ~isvector(thickness) || ...
-                    isempty(thickness) || any(~isfinite(thickness)) || any(thickness <= 0)
-                error('CLTPlus:InvalidLayup', ...
-                    'Ply thicknesses must be a nonempty vector of finite positive millimetres.');
-            end
-            theta = reshape(theta, 1, []);
-            thickness = reshape(thickness, 1, []);
-            if numel(theta) ~= numel(thickness)
-                error('CLTPlus:InvalidLayup', ...
-                    'The angle and thickness vectors must have the same number of plies.');
-            end
-
-            results = laminate_properties_core(material, layup);
         end
 
         function view = buildResults(~, parent, results)
             delete(parent.Children);
             layout = uigridlayout(parent, [4, 2]);
-            layout.RowHeight = {'1x', '1x', 175, 92};
+            layout.RowHeight = {'1x', '1x', 175, 96};
             layout.ColumnWidth = {'1x', '1x'};
             layout.Padding = [6, 6, 6, 6];
             layout.RowSpacing = 5;
@@ -227,7 +348,17 @@ classdef CltAbdModule
             warningPanel.Layout.Column = [1, 2];
             warningGrid = uigridlayout(warningPanel, [1, 1]);
             warningGrid.Padding = [4, 4, 4, 4];
-            lines = {['Classification: ', results.classification]};
+            classLine = ['Classification: ', results.classification];
+            if isfield(results, 'is_hybrid') && results.is_hybrid
+                msParts = cell(1, numel(results.material_summary));
+                for k = 1:numel(results.material_summary)
+                    ms = results.material_summary(k);
+                    msParts{k} = sprintf('%s %.4g mm (%.1f%%)', ...
+                        ms.name, ms.thickness_mm, ms.share_pct);
+                end
+                classLine = [classLine, '  |  Materials: ', strjoin(msParts, ', ')];
+            end
+            lines = {classLine};
             if isempty(results.warnings)
                 lines{end + 1} = 'No symmetry, balance, or stiffness-coupling warnings.';
             else
@@ -253,7 +384,7 @@ classdef CltAbdModule
                 return
             end
             theoryData.equations = { ...
-                'A = sum_k Qbar_k * (z_k - z_(k-1))', ...
+                'A = sum_k Qbar_k * (z_k - z_(k-1))  [per-ply Q_k via abd_hybrid_core]', ...
                 'B = 1/2 * sum_k Qbar_k * (z_k^2 - z_(k-1)^2)', ...
                 'D = 1/3 * sum_k Qbar_k * (z_k^3 - z_(k-1)^3)', ...
                 'Membrane moduli (M = 0): Ex = 1/(h*a11), Ey = 1/(h*a22), Gxy = 1/(h*a33), nuxy = -a12/a11, nuyx = -a12/a22', ...
@@ -261,8 +392,8 @@ classdef CltAbdModule
                 'Orientation summary (mod 180 deg, thickness-weighted): pct_bin = 100 * sum(t_bin) / h (sums to 100%)'};
             theoryData.assumptions = { ...
                 'Kirchhoff-Love kinematics (normal remains straight and normal)', ...
-                'Plane stress in each orthotropic lamina', ...
-                'Perfect bonding between plies', ...
+                'Plane stress in each orthotropic lamina; perfect bonding between plies', ...
+                'Symmetry and balance checks are material-aware (same material_id required to mirror or balance)', ...
                 'Membrane moduli are exact for N with M = 0; if B ~= 0, curvature develops under membrane load and bending moduli include coupling', ...
                 '10% rule check is a design guideline (warn-only), NOT a failure criterion', ...
                 'Legacy deviation (moduli/lam_moduli.m): legacy omits minus signs on bending Poisson ratios and skips bending for symmetric-only laminates; corrected here (nuxyb = -d12/d11, nuyxb = -d12/d22)', ...
@@ -287,11 +418,22 @@ classdef CltAbdModule
                 'Qbar', results.Qbar, ...
                 'z_mm', results.z_mm, ...
                 'classification', results.classification, ...
+                'is_hybrid', results.is_hybrid, ...
                 'membrane', results.membrane, ...
                 'bending', results.bending, ...
                 'orientation', orientSummary);
         end
     end
+end
+
+function value = parseNumericCell(cellValue)
+if isnumeric(cellValue) && isscalar(cellValue)
+    value = double(cellValue);
+elseif ischar(cellValue) || (isstring(cellValue) && isscalar(cellValue))
+    value = str2double(cellValue);
+else
+    value = NaN;
+end
 end
 
 function tableHandle = makeModuliPanel(parent, results, row, column)
@@ -374,7 +516,13 @@ axesHandle.YDir = 'normal';
 axesHandle.Box = 'on';
 axesHandle.YLabel.String = 'z (mm)';
 hold(axesHandle, 'on');
-materialKeys = repmat({'single-material'}, 1, numel(results.angles_deg));
+if isfield(results, 'ply_material_id') && ~isempty(results.ply_material_id)
+    materialKeys = results.ply_material_id;
+    materialNames = results.ply_material_name;
+else
+    materialKeys = repmat({'single-material'}, 1, numel(results.angles_deg));
+    materialNames = materialKeys;
+end
 colors = stack_ply_colors(materialKeys, results.angles_deg);
 isHybridStack = numel(unique(materialKeys)) > 1;
 maxLegendEntries = numel(results.angles_deg);
@@ -410,7 +558,7 @@ for ply = 1:numel(results.angles_deg)
         end
         if isHybridStack
             legendLabels{legendCount} = sprintf( ...
-                '%s / %g deg', materialKeys{ply}, displayAngle);
+                '%s / %g deg', materialNames{ply}, displayAngle);
         else
             legendLabels{legendCount} = sprintf('%g deg', displayAngle);
         end

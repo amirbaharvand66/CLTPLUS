@@ -304,14 +304,14 @@ verifyEqual(testCase, app.RootGrid.RowHeight{3}, 0);
 verifyTrue(testCase, isfield(app.Results, 'A'));
 verifySubstring(testCase, app.SharedSummary.Text, 'E11 145000 MPa');
 verifyEqual(testCase, app.InputControls.plyTable.ColumnName, { ...
-    'Ply'; sprintf('Angle\n(deg)'); sprintf('Thickness\n(mm)')});
+    'Ply'; sprintf('Ang\n(deg)'); sprintf('t\n(mm)'); 'Mat'});
 verifyEqual(testCase, app.InputControls.plyTable.ColumnWidth, ...
-    {'1x', '2x', '3x'});
+    {'1x', '2x', '2x', '2x'});
 verifyEmpty(testCase, app.InputControls.plyTable.RowName);
 verifyEqual(testCase, app.InputControls.plyTable.ColumnEditable, ...
-    [false, true, true]);
+    [false, true, true, true]);
 verifyEqual(testCase, app.InputControls.plyTable.ColumnFormat, ...
-    {'numeric', 'numeric', 'numeric'});
+    {'numeric', 'numeric', 'numeric', {'mat1'}});
 plyButtons = findall(app.InputsPanel, 'Type', 'uibutton');
 verifyTrue(testCase, any(strcmp({plyButtons.Text}, 'Add ply')));
 verifyTrue(testCase, any(strcmp({plyButtons.Text}, 'Remove ply')));
@@ -598,7 +598,7 @@ cleanup = onCleanup(@() app.close());
 selectModule(app, 'clt-abd');
 previousState = app.State;
 app.InputControls.materialFields.E11.Value = 100e3;
-app.InputControls.plyTable.Data(1, 3) = 0.25;
+app.InputControls.plyTable.Data{1, 3} = 0.25;
 results = app.run();
 
 verifyTrue(testCase, isfield(results, 'A'));
@@ -635,7 +635,7 @@ cleanup = onCleanup(@() app.close());
 selectModule(app, 'clt-abd');
 previousState = app.State;
 app.InputControls.materialFields.E11.Value = 100e3;
-app.InputControls.plyTable.Data(1, 3) = 0;
+app.InputControls.plyTable.Data{1, 3} = 0;
 
 result = app.run();
 verifyFalse(testCase, isfield(result, 'A'));
@@ -647,7 +647,7 @@ function testInvalidLayupReturnsStatusInsteadOfEscapingCallback(testCase)
 app = CLTPlusApp('Visible', 'off');
 cleanup = onCleanup(@() app.close());
 selectModule(app, 'clt-abd');
-app.InputControls.plyTable.Data(1, 3) = 0;
+app.InputControls.plyTable.Data{1, 3} = 0;
 result = app.run();
 verifyFalse(testCase, isfield(result, 'A'));
 verifySubstring(testCase, app.StatusLine.Text, 'positive millimetres');
@@ -715,7 +715,7 @@ function testLekhnitskiiUnsymmetricNoteShownInResults(testCase)
 app = CLTPlusApp('Visible', 'off');
 cleanup = onCleanup(@() app.close());
 selectModule(app, 'clt-abd');
-app.InputControls.plyTable.Data = [1, 0, 0.5; 2, 90, 0.5];
+app.InputControls.plyTable.Data = {1, 0, 0.5, 'mat1'; 2, 90, 0.5, 'mat1'};
 app.run();
 
 selectModule(app, 'lekhnitskii');
@@ -979,6 +979,66 @@ verifyFalse(testCase, contains(lekhTheory, 'Run Hole stress (Lekhnitskii) to sho
 verifyFalse(testCase, contains(lekhTheory, 'Run the module to show'));
 verifyTrue(testCase, contains(lekhTheory, 'Characteristic quartic:'));
 verifyTrue(testCase, contains(lekhTheory, 'solver_branch:'));
+end
+
+function testCltAbdHybridMaterialLibraryAndLegendAt1280x800(testCase)
+app = CLTPlusApp('Visible', 'off');
+cleanup = onCleanup(@() app.close());
+windowY = app.Figure.Position(2);
+app.Figure.Position = [-10000, windowY, 1280, 800];
+app.Figure.Visible = 'on';
+drawnow;
+
+selectModule(app, 'clt-abd');
+addMatBtn = findall(app.InputsPanel, 'Type', 'uibutton', 'Text', 'Add mat.');
+verifyEqual(testCase, numel(addMatBtn), 1);
+cbAdd = addMatBtn.ButtonPushedFcn;
+cbAdd(addMatBtn, []);
+
+app.InputControls.materialName.Value = 'Glass/Epoxy';
+app.InputControls.materialFields.E11.Value = 45e3;
+app.InputControls.materialFields.E22.Value = 12e3;
+app.InputControls.materialFields.G12.Value = 5e3;
+app.InputControls.materialFields.v12.Value = 0.28;
+
+data = app.InputControls.plyTable.Data;
+data{4, 4} = 'mat2';
+data{5, 4} = 'mat2';
+app.InputControls.plyTable.Data = data;
+app.run();
+drawnow;
+
+verifyFalse(testCase, contains(lower(app.StatusLine.Text), 'error'));
+verifyEqual(testCase, numel(app.State.materials), 2);
+verifyEqual(testCase, app.State.materials(2).name, 'Glass/Epoxy');
+verifyTrue(testCase, app.Results.is_hybrid);
+verifySubstring(testCase, app.SharedSummary.Text, '(2 materials)');
+legends = findall(app.ResultsPanel, 'Type', 'legend');
+legendLabels = string(legends(1).String);
+verifyTrue(testCase, any(contains(legendLabels, 'Carbon/Epoxy /')));
+verifyTrue(testCase, any(contains(legendLabels, 'Glass/Epoxy /')));
+
+labels = findall(app.ResultsPanel, 'Type', 'uilabel');
+allText = strjoin(string({labels.Text}), newline);
+verifyTrue(testCase, contains(allText, 'Materials:'));
+
+% Micromechanics Apply targets mat2 without touching mat1 or mat2 strengths
+mat1Before = app.State.materials(1);
+mat2Strengths = [app.State.materials(2).Xt, app.State.materials(2).Xc, ...
+    app.State.materials(2).Yt, app.State.materials(2).Yc, app.State.materials(2).S];
+selectModule(app, 'micromechanics');
+verifyEqual(testCase, app.InputControls.targetMaterial.ItemsData, {'mat1', 'mat2'});
+app.InputControls.targetMaterial.Value = 'mat2';
+app.InputControls.VfPercent.Value = 50;
+applyBtn = app.InputControls.applyButton;
+cbApply = applyBtn.ButtonPushedFcn;
+cbApply(applyBtn, []);
+
+verifyEqual(testCase, app.State.materials(1), mat1Before);
+verifyEqual(testCase, app.State.materials(2).E11, app.Results.selected.E11_MPa, 'AbsTol', 1e-10);
+verifyTrue(testCase, isfinite(app.State.materials(2).rho_tonne_per_mm3));
+verifyEqual(testCase, [app.State.materials(2).Xt, app.State.materials(2).Xc, ...
+    app.State.materials(2).Yt, app.State.materials(2).Yc, app.State.materials(2).S], mat2Strengths);
 end
 
 function selectModule(app, moduleId)

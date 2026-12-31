@@ -73,6 +73,12 @@ classdef CLTPlusApp < handle
                     end
                 end
                 candidateState = obj.State;
+                if isfield(inputs, 'materials')
+                    candidateState.materials = inputs.materials;
+                    candidateMaterial = materialAlias(inputs.materials(1));
+                elseif isfield(candidateState, 'materials')
+                    inputs.materials = candidateState.materials;
+                end
                 candidateState.material = candidateMaterial;
                 candidateState.layup = candidateLayup;
                 candidateState.loads = candidateLoads;
@@ -95,6 +101,17 @@ classdef CLTPlusApp < handle
                 if isfield(result, 'stateUpdates')
                     candidateState = obj.mergeStateUpdates( ...
                         candidateState, result.stateUpdates);
+                    if isfield(result.stateUpdates, 'materials') && ...
+                            ~isempty(candidateState.materials)
+                        candidateState.material = materialAlias( ...
+                            candidateState.materials(1));
+                    elseif isfield(result.stateUpdates, 'material') && ...
+                            isfield(candidateState, 'materials') && ...
+                            ~isempty(candidateState.materials)
+                        candidateState.materials(1) = patchMaterial( ...
+                            candidateState.materials(1), ...
+                            result.stateUpdates.material);
+                    end
                 end
                 obj.State = candidateState;
                 obj.Results = result;
@@ -222,9 +239,14 @@ classdef CLTPlusApp < handle
                 thicknessSummary = [mat2str(thicknesses, 4), ' mm/ply'];
             end
             material = obj.State.material;
+            if isfield(obj.State, 'materials') && numel(obj.State.materials) > 1
+                libraryNote = sprintf(' (%d materials)', numel(obj.State.materials));
+            else
+                libraryNote = '';
+            end
             obj.SharedSummary.Text = sprintf( ...
-                'Material: E11 %.15g MPa, E22 %.4g MPa, G12 %.4g MPa, v12 %.4g  |  Layup bottom-to-top: [%s] deg; total thickness %.4g mm; ply thickness %s', ...
-                material.E11, material.E22, material.G12, material.v12, ...
+                'Material%s: E11 %.15g MPa, E22 %.4g MPa, G12 %.4g MPa, v12 %.4g  |  Layup bottom-to-top: [%s] deg; total thickness %.4g mm; ply thickness %s', ...
+                libraryNote, material.E11, material.E22, material.G12, material.v12, ...
                 angles, sum(thicknesses), thicknessSummary);
         end
 
@@ -392,4 +414,17 @@ classdef CLTPlusApp < handle
             end
         end
     end
+end
+
+function alias = materialAlias(entry)
+alias = struct( ...
+    'E11', entry.E11, 'E22', entry.E22, 'G12', entry.G12, 'v12', entry.v12, ...
+    'Xt', entry.Xt, 'Xc', entry.Xc, 'Yt', entry.Yt, 'Yc', entry.Yc, 'S', entry.S);
+end
+
+function entry = patchMaterial(entry, patch)
+names = fieldnames(patch);
+for k = 1:numel(names)
+    entry.(names{k}) = patch.(names{k});
+end
 end

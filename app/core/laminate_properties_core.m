@@ -1,10 +1,12 @@
-function props = laminate_properties_core(material, layup)
+function props = laminate_properties_core(materials, layup)
 %LAMINATE_PROPERTIES_CORE Pure effective moduli, classification, and ply orientation summary.
-%   Computes laminate ABD stiffness, compliance blocks (a, d), effective
-%   in-plane (membrane) and flexural (bending) engineering moduli, accurate
+%   Supports both a single scalar material struct (legacy calls) and a
+%   multi-material library struct array paired with layup.material_ids.
+%   Computes laminate ABD stiffness via abd_hybrid_core, compliance blocks
+%   (a, d), effective membrane and bending engineering moduli, material-aware
 %   symmetry/balance classification, thickness-weighted ply orientation
-%   percentages (0 / +45 / -45 / 90 / other, mod 180 deg), and warn-only
-%   10% rule guideline notes.
+%   percentages (0 / +45 / -45 / 90 / other, mod 180 deg), per-material
+%   thickness breakdown, and warn-only 10% rule guideline notes.
 %
 %   Internal unit system: MPa, mm, N/mm, N*mm, dimensionless ratios/%.
 %   No UI, plotting, printing, file I/O, globals, or popup dialogs.
@@ -17,33 +19,35 @@ function props = laminate_properties_core(material, layup)
 %   - moduli/lam_type.m: legacy classifier misclassifies 2-ply [+theta,-theta]
 %     as 'symmetric-balanced' and checks counts of positive vs negative
 %     angles without matching angle magnitudes or thickness weighting.
-%     Replaced here with mod-180, thickness-weighted symmetry/balance checks.
+%     Replaced here with mod-180, material- and thickness-aware checks.
 %   - design_measures/ten_percent_rule.m: legacy routine divides by
 %     2*length(t) (summing to 50% max), ignores variable ply thickness,
 %     matches angles without mod-180 normalization, and opens msgbox().
 %     Corrected here to thickness-weighted percentages summing to 100% with
 %     warn-only guideline text (not a failure criterion).
 
-validateInputs(material, layup);
+validateStrengths(materials);
+hybrid = abd_hybrid_core(materials, layup);
 
-theta = reshape(layup.angles_deg, 1, []);
-thickness = reshape(layup.thickness_mm, 1, []);
-h_mm = sum(thickness);
+A = hybrid.A;
+B = hybrid.B;
+D = hybrid.D;
+Q_per_ply = hybrid.Q_per_ply;
+Qbar = hybrid.Qbar;
+z_mm = hybrid.z_mm;
+v21_per_ply = hybrid.v21_per_ply;
+theta = hybrid.angles_deg;
+thickness = hybrid.thickness_mm;
+h_mm = hybrid.total_thickness_mm;
+plyMatId = hybrid.ply_material_id;
+plyMatName = hybrid.ply_material_name;
+plyMatIdx = hybrid.ply_material_index;
+mats = hybrid.materials;
+
 angleTol = 1e-9;       % deg absolute tolerance
 relativeTol = 1e-10;   % relative tolerance
 
-[A, B, D, Q, z_mm, v21] = abd( ...
-    thickness, theta, material.E11, material.E22, ...
-    material.G12, material.v12);
 [a_inv, b_inv, c_inv, d_inv] = abd_inv(A, B, D);
-
-nPlies = numel(theta);
-Qbar = zeros(3, 3, nPlies);
-for ply = 1:nPlies
-    [plyA, ~, ~] = abd(thickness(ply), theta(ply), ...
-        material.E11, material.E22, material.G12, material.v12);
-    Qbar(:, :, ply) = plyA / thickness(ply);
-end
 
 % Effective in-plane (membrane) moduli: exact for N with M = 0
 membrane = struct( ...
@@ -66,33 +70,46 @@ normalizedTheta = mod(theta + 90, 180) - 90;
 normalizedTheta(abs(normalizedTheta) <= angleTol) = 0;
 normalizedTheta(abs(abs(normalizedTheta) - 90) <= angleTol) = 90;
 
-% Symmetry check: ply i vs ply N + 1 - i (angle mod 180 and thickness)
+% Material-aware symmetry check: ply i vs ply N + 1 - i
+nPlies = numel(theta);
 isSymmetric = true;
 for ply = 1:floor(nPlies / 2)
     mirror = nPlies + 1 - ply;
     angleMatch = abs(normalizedTheta(ply) - normalizedTheta(mirror)) <= angleTol;
     thicknessMatch = abs(thickness(ply) - thickness(mirror)) <= ...
         relativeTol * max(abs(thickness(ply)), abs(thickness(mirror)));
-    if ~(angleMatch && thicknessMatch)
+    materialMatch = strcmp(plyMatId{ply}, plyMatId{mirror});
+    if ~(angleMatch && thicknessMatch && materialMatch)
         isSymmetric = false;
         break
     end
 end
 
-% Balance check: thickness-weighted +mag vs -mag for mag not in {0, 90}
+% Material-aware balance check: per (material_id, |angle| not in {0, 90})
+uniquePlyMats = unique(plyMatId, 'stable');
 angleMagnitudes = unique(abs(normalizedTheta));
 isBalanced = true;
-for k = 1:numel(angleMagnitudes)
-    mag = angleMagnitudes(k);
-    if mag <= angleTol || abs(mag - 90) <= angleTol
-        continue
+for mIdx = 1:numel(uniquePlyMats)
+    matKey = uniquePlyMats{mIdx};
+    matMask = strcmp(plyMatId, matKey);
+    for k = 1:numel(angleMagnitudes)
+        mag = angleMagnitudes(k);
+        if mag <= angleTol || abs(mag - 90) <= angleTol
+            continue
+        end
+        posThick = sum(thickness(matMask & normalizedTheta > 0 & ...
+            abs(abs(normalizedTheta) - mag) <= angleTol));
+        negThick = sum(thickness(matMask & normalizedTheta < 0 & ...
+            abs(abs(normalizedTheta) - mag) <= angleTol));
+        if posThick == 0 && negThick == 0
+            continue
+        end
+        if abs(posThick - negThick) > relativeTol * max(posThick, negThick)
+            isBalanced = false;
+            break
+        end
     end
-    posThick = sum(thickness(normalizedTheta > 0 & ...
-        abs(abs(normalizedTheta) - mag) <= angleTol));
-    negThick = sum(thickness(normalizedTheta < 0 & ...
-        abs(abs(normalizedTheta) - mag) <= angleTol));
-    if abs(posThick - negThick) > relativeTol * max(posThick, negThick)
-        isBalanced = false;
+    if ~isBalanced
         break
     end
 end
@@ -139,6 +156,23 @@ stdPcts = [pct0, pctP45, pctM45, pct90];
 belowMask = stdPcts < 10 - 1e-12;
 orientation.bins_below_10pct = stdNames(belowMask);
 
+% Per-material thickness breakdown (used for hybrid stacks)
+isHybrid = numel(uniquePlyMats) > 1;
+materialSummary = repmat(struct( ...
+    'id', '', 'name', '', 'thickness_mm', 0, 'share_pct', 0), ...
+    1, numel(uniquePlyMats));
+for k = 1:numel(uniquePlyMats)
+    key = uniquePlyMats{k};
+    mask = strcmp(plyMatId, key);
+    firstPly = find(mask, 1);
+    tMat = sum(thickness(mask));
+    materialSummary(k) = struct( ...
+        'id', key, ...
+        'name', plyMatName{firstPly}, ...
+        'thickness_mm', tMat, ...
+        'share_pct', 100 * tMat / h_mm);
+end
+
 % Coupling flags & warn-only notes
 stiffnessScale = norm(A, 'fro');
 hasBCoupling = norm(B, 'fro') > relativeTol * stiffnessScale * h_mm;
@@ -148,12 +182,12 @@ hasA26 = abs(A(2, 3)) > relativeTol * stiffnessScale;
 warnings = {};
 if ~isSymmetric
     warnings{end + 1} = sprintf( ...
-        'Layup is unsymmetric (angle tolerance %.1g deg absolute; thickness tolerance %.1g relative).', ...
+        'Layup is unsymmetric (angle tolerance %.1g deg absolute; thickness tolerance %.1g relative; material-aware).', ...
         angleTol, relativeTol);
 end
 if ~isBalanced
     warnings{end + 1} = sprintf( ...
-        'Layup is unbalanced (positive/negative angle-pair thickness tolerance %.1g relative; angle matching tolerance %.1g deg absolute).', ...
+        'Layup is unbalanced (positive/negative angle-pair thickness tolerance %.1g relative; angle matching tolerance %.1g deg absolute; per material).', ...
         relativeTol, angleTol);
 end
 if hasBCoupling
@@ -182,7 +216,17 @@ end
 props = struct( ...
     'A', A, 'B', B, 'D', D, ...
     'a', a_inv, 'b', b_inv, 'c', c_inv, 'd', d_inv, ...
-    'Q', Q, 'Qbar', Qbar, 'z_mm', z_mm, 'v21', v21, ...
+    'Q', Q_per_ply(:, :, 1), ...
+    'Q_per_ply', Q_per_ply, ...
+    'Qbar', Qbar, 'z_mm', z_mm, ...
+    'v21', v21_per_ply(1), ...
+    'v21_per_ply', v21_per_ply, ...
+    'ply_material_index', plyMatIdx, ...
+    'ply_material_id', {plyMatId}, ...
+    'ply_material_name', {plyMatName}, ...
+    'is_hybrid', isHybrid, ...
+    'material_summary', materialSummary, ...
+    'materials', mats, ...
     'total_thickness_mm', h_mm, ...
     'angles_deg', theta, 'thickness_mm', thickness, ...
     'normalized_angles_deg', normalizedTheta, ...
@@ -198,54 +242,21 @@ props = struct( ...
     'tolerances', struct('angle_deg', angleTol, 'relative', relativeTol));
 end
 
-function validateInputs(material, layup)
-if ~isstruct(material) || ~isscalar(material) || ...
-        ~isstruct(layup) || ~isscalar(layup)
-    error('CLTPlus:InvalidState', 'Material and layup must be scalar structs.');
+function validateStrengths(materials)
+if ~isstruct(materials) || isempty(materials) || ~isvector(materials)
+    error('CLTPlus:InvalidState', 'Materials must be a nonempty struct scalar or vector.');
 end
-
-materialFields = {'E11', 'E22', 'G12', 'v12', 'Xt', 'Xc', 'Yt', 'Yc', 'S'};
-for k = 1:numel(materialFields)
-    name = materialFields{k};
-    if ~isfield(material, name) || ~isnumeric(material.(name)) || ...
-            ~isreal(material.(name)) || ~isscalar(material.(name)) || ...
-            ~isfinite(material.(name))
-        error('CLTPlus:InvalidMaterial', ...
-            'Material field %s must be a finite real scalar.', name);
+strengthFields = {'Xt', 'Xc', 'Yt', 'Yc', 'S'};
+for k = 1:numel(materials)
+    m = materials(k);
+    for f = 1:numel(strengthFields)
+        name = strengthFields{f};
+        if ~isfield(m, name) || ~isnumeric(m.(name)) || ...
+                ~isreal(m.(name)) || ~isscalar(m.(name)) || ...
+                ~isfinite(m.(name)) || m.(name) <= 0
+            error('CLTPlus:InvalidMaterial', ...
+                'Material field %s must be a finite positive real scalar.', name);
+        end
     end
-end
-positiveFields = {'E11', 'E22', 'G12', 'Xt', 'Xc', 'Yt', 'Yc', 'S'};
-for k = 1:numel(positiveFields)
-    name = positiveFields{k};
-    if material.(name) <= 0
-        error('CLTPlus:InvalidMaterial', ...
-            'Material field %s must be greater than zero.', name);
-    end
-end
-v21 = material.E22 / material.E11 * material.v12;
-if ~isfinite(v21) || 1 - v21 * material.v12 <= 0
-    error('CLTPlus:InvalidMaterial', ...
-        'Material Poisson ratio v12 must satisfy 1 - v12*v21 > 0.');
-end
-
-if ~isfield(layup, 'angles_deg') || ~isfield(layup, 'thickness_mm')
-    error('CLTPlus:InvalidLayup', ...
-        'Layup must contain angles_deg and thickness_mm.');
-end
-theta = layup.angles_deg;
-thickness = layup.thickness_mm;
-if ~isnumeric(theta) || ~isreal(theta) || ~isvector(theta) || ...
-        isempty(theta) || any(~isfinite(theta))
-    error('CLTPlus:InvalidLayup', ...
-        'Ply angles must be a nonempty vector of finite real degrees.');
-end
-if ~isnumeric(thickness) || ~isreal(thickness) || ~isvector(thickness) || ...
-        isempty(thickness) || any(~isfinite(thickness)) || any(thickness <= 0)
-    error('CLTPlus:InvalidLayup', ...
-        'Ply thicknesses must be a nonempty vector of finite positive millimetres.');
-end
-if numel(theta) ~= numel(thickness)
-    error('CLTPlus:InvalidLayup', ...
-        'The angle and thickness vectors must have the same number of plies.');
 end
 end

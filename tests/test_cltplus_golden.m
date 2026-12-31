@@ -1218,6 +1218,99 @@ verifyLessThan(testCase, legacyBnd{2, 4}, 0);
 verifyEqual(testCase, qi.bending.nuxyb, -legacyBnd{2, 4}, 'AbsTol', 1e-12);
 end
 
+function testAbdHybridTwoMaterialCrossPlyHandCheck(testCase)
+% Two-material symmetric cross-ply [C/0, G/90, G/90, C/0], t = 0.25 mm each
+mats(1) = struct('id', 'carbon', 'name', 'Carbon/Epoxy', ...
+    'E11', 145e3, 'E22', 7e3, 'G12', 3.5e3, 'v12', 0.34, ...
+    'Xt', 1500, 'Xc', 1000, 'Yt', 180, 'Yc', 240, 'S', 150, ...
+    'rho_tonne_per_mm3', NaN);
+mats(2) = struct('id', 'glass', 'name', 'Glass/Epoxy', ...
+    'E11', 45e3, 'E22', 12e3, 'G12', 5e3, 'v12', 0.28, ...
+    'Xt', 1000, 'Xc', 600, 'Yt', 40, 'Yc', 120, 'S', 60, ...
+    'rho_tonne_per_mm3', NaN);
+t = 0.25;
+layup = struct( ...
+    'angles_deg', [0, 90, 90, 0], ...
+    'thickness_mm', t * ones(1, 4), ...
+    'material_ids', {{'carbon', 'glass', 'glass', 'carbon'}});
+
+res = abd_hybrid_core(mats, layup);
+
+% Hand formulas from single-ply ABD calls
+[A_c, ~, ~] = abd(t, 0, mats(1).E11, mats(1).E22, mats(1).G12, mats(1).v12);
+[A_g, ~, ~] = abd(t, 90, mats(2).E11, mats(2).E22, mats(2).G12, mats(2).v12);
+Qbar_c = A_c / t;
+Qbar_g = A_g / t;
+z1 = t;
+z2 = 2 * t;
+A_exact = 2 * t * (Qbar_c + Qbar_g);
+D_exact = (2 / 3) * ((z2^3 - z1^3) * Qbar_c + (z1^3) * Qbar_g);
+
+verifyEqual(testCase, res.A, A_exact, 'AbsTol', 1e-10 * norm(A_exact, 'fro'));
+verifyEqual(testCase, res.B, zeros(3, 3), 'AbsTol', 1e-12 * norm(A_exact, 'fro'));
+verifyEqual(testCase, res.D, D_exact, 'AbsTol', 1e-10 * norm(D_exact, 'fro'));
+
+% Single-material abd_hybrid_core matches legacy abd/abd.m bit-compatibly
+state = AppState();
+[A0, B0, D0, Q0, z0, v21_0] = abd( ...
+    state.layup.thickness_mm, state.layup.angles_deg, ...
+    state.material.E11, state.material.E22, state.material.G12, state.material.v12);
+h0 = abd_hybrid_core(state.material, state.layup);
+verifyEqual(testCase, h0.A, A0, 'AbsTol', 1e-12 * norm(A0, 'fro'));
+verifyEqual(testCase, h0.B, B0, 'AbsTol', 1e-12);
+verifyEqual(testCase, h0.D, D0, 'AbsTol', 1e-12 * norm(D0, 'fro'));
+verifyEqual(testCase, h0.Q_per_ply(:, :, 1), Q0, 'AbsTol', 1e-12 * norm(Q0, 'fro'));
+verifyEqual(testCase, h0.z_mm, z0, 'AbsTol', 1e-15);
+verifyEqual(testCase, h0.v21_per_ply(1), v21_0, 'AbsTol', 1e-15);
+end
+
+function testHybridMaterialAwareSymmetryBalanceAndColors(testCase)
+mats(1) = struct('id', 'carbon', 'name', 'Carbon', ...
+    'E11', 145e3, 'E22', 7e3, 'G12', 3.5e3, 'v12', 0.34, ...
+    'Xt', 1500, 'Xc', 1000, 'Yt', 180, 'Yc', 240, 'S', 150, ...
+    'rho_tonne_per_mm3', NaN);
+mats(2) = struct('id', 'glass', 'name', 'Glass', ...
+    'E11', 45e3, 'E22', 12e3, 'G12', 5e3, 'v12', 0.28, ...
+    'Xt', 1000, 'Xc', 600, 'Yt', 40, 'Yc', 120, 'S', 60, ...
+    'rho_tonne_per_mm3', NaN);
+
+% [C/0, G/0]: same angle & thickness, different materials -> unsymmetric
+pUnsym = laminate_properties_core(mats, struct( ...
+    'angles_deg', [0, 0], 'thickness_mm', [0.5, 0.5], ...
+    'material_ids', {{'carbon', 'glass'}}));
+verifyFalse(testCase, pUnsym.is_symmetric);
+verifyTrue(testCase, pUnsym.has_B_coupling);
+verifyTrue(testCase, pUnsym.is_hybrid);
+
+% [C/+45, G/-45]: different materials -> unbalanced
+pUnbal = laminate_properties_core(mats, struct( ...
+    'angles_deg', [45, -45], 'thickness_mm', [0.5, 0.5], ...
+    'material_ids', {{'carbon', 'glass'}}));
+verifyFalse(testCase, pUnbal.is_balanced);
+verifyGreaterThan(testCase, abs(pUnbal.A(1, 3)), 0);
+
+% [C/0, G/90, G/90, C/0]: symmetric-balanced, 50/50 material summary
+pSym = laminate_properties_core(mats, struct( ...
+    'angles_deg', [0, 90, 90, 0], 'thickness_mm', 0.25 * ones(1, 4), ...
+    'material_ids', {{'carbon', 'glass', 'glass', 'carbon'}}));
+verifyEqual(testCase, pSym.classification, 'symmetric-balanced');
+verifyEqual(testCase, [pSym.material_summary.share_pct], [50, 50], 'AbsTol', 1e-12);
+
+% Deterministic colours: same mat+angle match, different mat at 0 deg differ
+c = stack_ply_colors({'carbon', 'carbon', 'glass', 'carbon'}, [135, -45, 0, 0]);
+verifyEqual(testCase, c(1, :), c(2, :));
+verifyNotEqual(testCase, c(3, :), c(4, :));
+
+% Reject unknown material id and duplicate library ids
+verifyError(testCase, @() abd_hybrid_core(mats, struct( ...
+    'angles_deg', 0, 'thickness_mm', 0.5, 'material_ids', {{'unknown'}})), ...
+    'CLTPlus:InvalidLayup');
+dupMats = [mats(1), mats(1)];
+verifyError(testCase, @() abd_hybrid_core(dupMats, struct( ...
+    'angles_deg', 0, 'thickness_mm', 0.5)), ...
+    'CLTPlus:InvalidMaterial');
+end
+
 function verifyAnalyticalInvariants(testCase, A, B, D, totalThickness, relTol, isQuasiIsotropic)
 % Independent laminate symmetry/balance checks, not derived from golden values.
 scaleA = max(1, norm(A, 'fro'));
