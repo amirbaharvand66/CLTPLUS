@@ -1041,6 +1041,66 @@ verifyEqual(testCase, [app.State.materials(2).Xt, app.State.materials(2).Xc, ...
     app.State.materials(2).Yt, app.State.materials(2).Yc, app.State.materials(2).S], mat2Strengths);
 end
 
+function testHybridFailureAndLekhnitskiiAt1280x800(testCase)
+app = CLTPlusApp('Visible', 'off');
+cleanup = onCleanup(@() app.close());
+windowY = app.Figure.Position(2);
+app.Figure.Position = [-10000, windowY, 1280, 800];
+app.Figure.Visible = 'on';
+drawnow;
+
+selectModule(app, 'clt-abd');
+addMatBtn = findall(app.InputsPanel, 'Type', 'uibutton', 'Text', 'Add mat.');
+cbAdd = addMatBtn.ButtonPushedFcn;
+cbAdd(addMatBtn, []);
+
+app.InputControls.materialName.Value = 'Glass/Epoxy';
+app.InputControls.materialFields.E11.Value = 45e3;
+app.InputControls.materialFields.E22.Value = 12e3;
+app.InputControls.materialFields.G12.Value = 5e3;
+app.InputControls.materialFields.v12.Value = 0.28;
+app.InputControls.materialFields.Xt.Value = 100;
+app.InputControls.materialFields.Xc.Value = 100;
+app.InputControls.materialFields.Yt.Value = 20;
+app.InputControls.materialFields.S.Value = 30;
+
+data = app.InputControls.plyTable.Data;
+data{1, 4} = 'mat2';
+data{8, 4} = 'mat2';
+app.InputControls.plyTable.Data = data;
+app.run();
+drawnow;
+
+% Tick Show theory and switch to Failure
+app.TheoryToggle.Value = true;
+tCb = app.TheoryToggle.ValueChangedFcn;
+tCb(app.TheoryToggle, []);
+
+selectModule(app, 'ply-stress-failure');
+drawnow;
+verifyFalse(testCase, contains(lower(app.StatusLine.Text), 'error'));
+verifyTrue(testCase, app.Results.stress.is_hybrid);
+verifyEqual(testCase, app.Results.critical.material_name, 'Glass/Epoxy');
+verifySubstring(testCase, app.Results.summary_text, 'Glass/Epoxy');
+failTheory = strjoin(string(app.TheoryText.Value(:)), newline);
+verifyTrue(testCase, contains(failTheory, 'is_hybrid: true'));
+
+% Switch to Lekhnitskii with Show theory ticked
+selectModule(app, 'lekhnitskii');
+drawnow;
+verifyFalse(testCase, contains(lower(app.StatusLine.Text), 'error'));
+verifyTrue(testCase, app.Results.is_hybrid);
+verifyEqual(testCase, app.Results.max_strain.critical_material_name, 'Glass/Epoxy');
+notesPanels = findall(app.ResultsPanel, 'Type', 'uipanel', ...
+    'Title', 'Notes & approximations');
+verifyEqual(testCase, notesPanels(1).Visible, matlab.lang.OnOffSwitchState.on);
+noteLabels = findall(notesPanels(1), 'Type', 'uilabel');
+verifySubstring(testCase, noteLabels(1).Text, 'Hybrid laminate');
+lekhTheory = strjoin(string(app.TheoryText.Value(:)), newline);
+verifyTrue(testCase, contains(lekhTheory, 'Characteristic quartic:'));
+verifyFalse(testCase, contains(lekhTheory, 'Run Hole stress (Lekhnitskii) to show'));
+end
+
 function selectModule(app, moduleId)
 app.Navigation.Value = moduleId;
 callback = app.Navigation.ValueChangedFcn;

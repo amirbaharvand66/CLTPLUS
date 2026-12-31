@@ -1,4 +1,4 @@
-function results = lekhnitskii_core(material, layup, loads, inputs)
+function results = lekhnitskii_core(materials, layup, loads, inputs)
 %LEKHNITSKII_CORE Pure circular/elliptical-hole Lekhnitskii solver.
 %   Computes the 2D generalized plane-stress field, strains, displacements,
 %   stress concentration factor Kt, optional isotropic circular finite-width
@@ -41,16 +41,25 @@ function results = lekhnitskii_core(material, layup, loads, inputs)
 %     approximation and is explicitly flagged in results.notes.
 
 % Validate required inputs
-validateInputs(material, layup, loads, inputs);
+validateInputs(materials, layup, loads, inputs);
 
-theta_ply = reshape(layup.angles_deg, 1, []);
-thickness_mm = reshape(layup.thickness_mm, 1, []);
-h_mm = sum(thickness_mm);
+% Laminate ABD stiffness and compliance from hybrid core (single-material compatible)
+hybrid = abd_hybrid_core(materials, layup);
+A = hybrid.A;
+B = hybrid.B;
+D = hybrid.D;
+Q_per_ply = hybrid.Q_per_ply;
+Q = Q_per_ply(:, :, 1);
+z_mm = hybrid.z_mm;
+v21 = hybrid.v21_per_ply(1);
+theta_ply = hybrid.angles_deg;
+h_mm = hybrid.total_thickness_mm;
+plyMatIdx = hybrid.ply_material_index;
+plyMatId = hybrid.ply_material_id;
+plyMatName = hybrid.ply_material_name;
+mats = hybrid.materials;
+is_hybrid = numel(unique(plyMatId)) > 1;
 
-% Laminate ABD stiffness and compliance from existing pure CLT helpers
-[A, B, D, Q, z_mm, v21] = abd( ...
-    thickness_mm, theta_ply, material.E11, material.E22, ...
-    material.G12, material.v12);
 [a_inv, ~, ~, ~] = abd_inv(A, B, D);
 S_per_MPa = a_inv / h_mm; % 1/MPa (mm^2/N)
 
@@ -147,6 +156,11 @@ end
 if strcmp(load_source, 'shared') && any(abs(loads.M(:)) > 0)
     notes{end + 1} = ...
         'Shared bending moments M are ignored by the 2D plane-stress hole solution (N/h only).';
+end
+if is_hybrid
+    notes{end + 1} = sprintf( ...
+        'Hybrid laminate (%d materials): S = a/h from hybrid ABD; edge FPF evaluated per ply with its own Q_k and strengths.', ...
+        numel(unique(plyMatId)));
 end
 if rotation_deg ~= 0
     notes{end + 1} = sprintf( ...
@@ -319,7 +333,7 @@ if d0_mm > 0
     end
 end
 
-% Ply-by-ply FPF maximum-strain evaluation at hole edge via failure_criteria_core
+% Ply-by-ply FPF maximum-strain evaluation at hole edge (caller-side per-material grouping)
 n_plies = numel(theta_ply);
 n_total = n_theta * n_plies;
 local_strain_all = zeros(n_total, 3);
@@ -327,6 +341,9 @@ local_stress_all = zeros(n_total, 3);
 sample_theta_deg = zeros(n_total, 1);
 sample_ply_index = zeros(n_total, 1);
 sample_ply_angle_deg = zeros(n_total, 1);
+sample_mat_idx = zeros(n_total, 1);
+sample_mat_id = cell(n_total, 1);
+sample_mat_name = cell(n_total, 1);
 
 R_mat = reuter_matrix();
 ply_transforms = cell(n_plies, 1);
@@ -341,35 +358,54 @@ for it = 1:n_theta
     for ply = 1:n_plies
         row = row + 1;
         el = ply_transforms{ply} * eg;
-        sl = Q * el;
+        sl = Q_per_ply(:, :, ply) * el;
         local_strain_all(row, :) = el.';
         local_stress_all(row, :) = sl.';
         sample_theta_deg(row) = theta_deg(it);
         sample_ply_index(row) = ply;
         sample_ply_angle_deg(row) = theta_ply(ply);
+        sample_mat_idx(row) = plyMatIdx(ply);
+        sample_mat_id{row} = plyMatId{ply};
+        sample_mat_name{row} = plyMatName{ply};
     end
 end
 
-criteria = failure_criteria_core( ...
-    struct('local_stress_MPa', local_stress_all, ...
-           'local_strain_engineering', local_strain_all), ...
-    material);
-ms_fi = criteria.maximum_strain.failure_index;
-ms_rf = criteria.maximum_strain.reserve_factor;
+ms_fi = zeros(n_total, 1);
+ms_rf = inf(n_total, 1);
+ms_failed = false(n_total, 1);
+ms_mode = repmat({''}, n_total, 1);
+firstAllowable = struct();
+uniqueMatIndices = unique(sample_mat_idx);
+for k = 1:numel(uniqueMatIndices)
+    mIdx = uniqueMatIndices(k);
+    mask = sample_mat_idx == mIdx;
+    subCriteria = failure_criteria_core( ...
+        struct('local_stress_MPa', local_stress_all(mask, :), ...
+               'local_strain_engineering', local_strain_all(mask, :)), ...
+        mats(mIdx));
+    ms_fi(mask) = subCriteria.maximum_strain.failure_index;
+    ms_rf(mask) = subCriteria.maximum_strain.reserve_factor;
+    ms_failed(mask) = subCriteria.maximum_strain.failed;
+    ms_mode(mask) = subCriteria.maximum_strain.mode;
+    if k == 1
+        firstAllowable = subCriteria.allowable_strain;
+    end
+end
 ms_mos = ms_rf - 1;
-ms_mode = criteria.maximum_strain.mode;
 
 [crit_rf, crit_row] = min(ms_rf);
 max_strain = struct( ...
     'failure_index', ms_fi(crit_row), ...
     'reserve_factor', crit_rf, ...
     'margin_of_safety', crit_rf - 1, ...
-    'failed', criteria.maximum_strain.failed(crit_row), ...
+    'failed', ms_failed(crit_row), ...
     'mode', ms_mode{crit_row}, ...
     'critical_ply', sample_ply_index(crit_row), ...
     'critical_ply_angle_deg', sample_ply_angle_deg(crit_row), ...
+    'critical_material_id', sample_mat_id{crit_row}, ...
+    'critical_material_name', sample_mat_name{crit_row}, ...
     'critical_theta_deg', sample_theta_deg(crit_row), ...
-    'allowable_strain', criteria.allowable_strain, ...
+    'allowable_strain', firstAllowable, ...
     'fi_by_theta', max(reshape(ms_fi, n_plies, n_theta), [], 1).', ...
     'rf_by_theta', min(reshape(ms_rf, n_plies, n_theta), [], 1).', ...
     'mos_by_theta', min(reshape(ms_mos, n_plies, n_theta), [], 1).');
@@ -454,6 +490,7 @@ results = struct( ...
     'y_axis_stress_MPa', y_axis_stress_MPa, ...
     'eval', eval_results, ...
     'effective', effective, ...
+    'is_hybrid', is_hybrid, ...
     'is_unsymmetric_B', is_unsymmetric_B, ...
     'has_S16_S26', has_S16_S26, ...
     'solver_branch', solver_branch, ...
@@ -765,35 +802,38 @@ M = [ ...
 sigma_p = (M * sigma_c.').';
 end
 
-function validateInputs(material, layup, loads, inputs)
-if ~isstruct(material) || ~isscalar(material) || ...
+function validateInputs(materials, layup, loads, inputs)
+if ~isstruct(materials) || isempty(materials) || ~isvector(materials) || ...
         ~isstruct(layup) || ~isscalar(layup) || ...
         ~isstruct(loads) || ~isscalar(loads) || ...
         ~isstruct(inputs) || ~isscalar(inputs)
     error('CLTPlus:InvalidLekhnitskiiInput', ...
-        'Material, layup, loads, and inputs must be scalar structs.');
+        'Materials must be a nonempty struct array; layup, loads, and inputs must be scalar structs.');
 end
 
 requiredMaterial = {'E11', 'E22', 'G12', 'v12', 'Xt', 'Xc', 'Yt', 'Yc', 'S'};
-for k = 1:numel(requiredMaterial)
-    name = requiredMaterial{k};
-    if ~isfield(material, name) || ~isFiniteRealScalar(material.(name))
-        error('CLTPlus:InvalidLekhnitskiiInput', ...
-            'Material field %s must be a finite real scalar.', name);
-    end
-end
 positiveMaterial = {'E11', 'E22', 'G12', 'Xt', 'Xc', 'Yt', 'Yc', 'S'};
-for k = 1:numel(positiveMaterial)
-    name = positiveMaterial{k};
-    if material.(name) <= 0
-        error('CLTPlus:InvalidLekhnitskiiInput', ...
-            'Material field %s must be greater than zero.', name);
+for mIdx = 1:numel(materials)
+    material = materials(mIdx);
+    for k = 1:numel(requiredMaterial)
+        name = requiredMaterial{k};
+        if ~isfield(material, name) || ~isFiniteRealScalar(material.(name))
+            error('CLTPlus:InvalidLekhnitskiiInput', ...
+                'Material field %s must be a finite real scalar.', name);
+        end
     end
-end
-v21 = material.E22 / material.E11 * material.v12;
-if ~isfinite(v21) || 1 - material.v12 * v21 <= 0
-    error('CLTPlus:InvalidLekhnitskiiInput', ...
-        'Material Poisson ratio must satisfy 1 - v12*v21 > 0.');
+    for k = 1:numel(positiveMaterial)
+        name = positiveMaterial{k};
+        if material.(name) <= 0
+            error('CLTPlus:InvalidLekhnitskiiInput', ...
+                'Material field %s must be greater than zero.', name);
+        end
+    end
+    v21 = material.E22 / material.E11 * material.v12;
+    if ~isfinite(v21) || 1 - material.v12 * v21 <= 0
+        error('CLTPlus:InvalidLekhnitskiiInput', ...
+            'Material Poisson ratio must satisfy 1 - v12*v21 > 0.');
+    end
 end
 
 if ~isfield(layup, 'angles_deg') || ~isfield(layup, 'thickness_mm')
