@@ -942,6 +942,45 @@ drawnow;
 verifyFalse(testCase, contains(lower(app.StatusLine.Text), 'error'));
 end
 
+function testTheoryRefreshesWhenSwitchingWithTheoryOpen(testCase)
+app = CLTPlusApp('Visible', 'off');
+cleanup = onCleanup(@() app.close());
+windowY = app.Figure.Position(2);
+app.Figure.Position = [-10000, windowY, 1280, 800];
+app.Figure.Visible = 'on';
+drawnow;
+
+% Start on Ply stresses / Failure and tick Show theory
+selectModule(app, 'ply-stress-failure');
+app.TheoryToggle.Value = true;
+tCb = app.TheoryToggle.ValueChangedFcn;
+tCb(app.TheoryToggle, []);
+drawnow;
+verifyFalse(testCase, contains(lower(app.StatusLine.Text), 'error'));
+
+% Switch Failure -> CLT / ABD with Show theory already ticked
+selectModule(app, 'clt-abd');
+drawnow;
+verifyFalse(testCase, contains(lower(app.StatusLine.Text), 'error'));
+abdTheory = strjoin(string(app.TheoryText.Value(:)), newline);
+verifyFalse(testCase, contains(abdTheory, 'Run CLT / ABD to show'));
+verifyFalse(testCase, contains(abdTheory, 'Run the module to show'));
+verifyTrue(testCase, contains(abdTheory, 'A = sum_k Qbar_k'));
+verifyTrue(testCase, contains(abdTheory, 'nuxyb = -d12/d11'));
+
+% Switch back to Failure, then Failure -> Lekhnitskii with Show theory ticked
+selectModule(app, 'ply-stress-failure');
+drawnow;
+selectModule(app, 'lekhnitskii');
+drawnow;
+verifyFalse(testCase, contains(lower(app.StatusLine.Text), 'error'));
+lekhTheory = strjoin(string(app.TheoryText.Value(:)), newline);
+verifyFalse(testCase, contains(lekhTheory, 'Run Hole stress (Lekhnitskii) to show'));
+verifyFalse(testCase, contains(lekhTheory, 'Run the module to show'));
+verifyTrue(testCase, contains(lekhTheory, 'Characteristic quartic:'));
+verifyTrue(testCase, contains(lekhTheory, 'solver_branch:'));
+end
+
 function selectModule(app, moduleId)
 app.Navigation.Value = moduleId;
 callback = app.Navigation.ValueChangedFcn;

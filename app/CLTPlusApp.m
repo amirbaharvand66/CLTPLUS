@@ -116,7 +116,7 @@ classdef CLTPlusApp < handle
             end
 
             try
-                obj.updateTheoryText();
+                obj.updateTheoryText(result);
             catch exception
                 obj.setStatus(['Theory display error: ', exception.message]);
             end
@@ -194,6 +194,7 @@ classdef CLTPlusApp < handle
             end
 
             descriptor = obj.Registry(index);
+            obj.Results = struct();
             obj.ActiveModule = descriptor.constructor();
             delete(obj.InputsPanel.Children);
             delete(obj.ResultsPanel.Children);
@@ -205,8 +206,6 @@ classdef CLTPlusApp < handle
                 obj.InputControls.criterion.ValueChangedFcn = ...
                     @(source, ~) obj.updateCriterionSelection(source.Value);
             end
-            obj.Results = struct();
-            obj.updateTheoryText();
             obj.run();
         end
 
@@ -248,12 +247,16 @@ classdef CLTPlusApp < handle
             end
         end
 
-        function updateTheoryText(obj)
-            if isempty(obj.ActiveModule) || isempty(fieldnames(obj.Results))
+        function updateTheoryText(obj, results)
+            if nargin < 2
+                results = obj.Results;
+            end
+            if isempty(obj.ActiveModule) || ~isstruct(results) || ...
+                    isempty(fieldnames(results))
                 obj.TheoryText.Value = {'Run the module to show equations and intermediate values.'};
                 return
             end
-            theory = obj.ActiveModule.theory(obj.Results);
+            theory = obj.ActiveModule.theory(results);
             lines = vertcat( ...
                 theory.equations(:), ...
                 {'Assumptions:'}, ...
