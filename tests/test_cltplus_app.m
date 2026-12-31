@@ -366,6 +366,11 @@ verifyEqual(testCase, app.Results.critical.criterion, 'tsai_hill');
 verifyTrue(testCase, any(app.Results.critical.ply == [1, 8]));
 verifyEqual(testCase, app.Results.critical.reserve_factor, ...
     1.3681882565181169, 'AbsTol', 1e-10);
+verifyEqual(testCase, app.Results.critical.margin_of_safety, ...
+    app.Results.critical.reserve_factor - 1, 'AbsTol', 1e-12);
+verifyTrue(testCase, isfield(app.Results, 'criterion_summary'));
+verifySubstring(testCase, app.Results.summary_text, 'MoS = RF - 1 =');
+verifySubstring(testCase, app.Results.summary_text, 'Critical MoS per criterion');
 verifyLessThan(testCase, app.Results.critical.failure_index, 1);
 verifySubstring(testCase, app.Results.summary_text, ...
     'selected by minimum reserve factor');
@@ -872,6 +877,68 @@ verifySubstring(testCase, app.StatusLine.Text, '2*b');
 app.InputControls.plateWidth.Value = '';
 resInf = app.run();
 verifyTrue(testCase, isinf(resInf.plate_width_mm));
+verifyFalse(testCase, contains(lower(app.StatusLine.Text), 'error'));
+end
+
+function testCltAbdRendersModuliOrientationAndTheoryAt1280x800(testCase)
+app = CLTPlusApp('Visible', 'off');
+cleanup = onCleanup(@() app.close());
+windowY = app.Figure.Position(2);
+app.Figure.Position = [-10000, windowY, 1280, 800];
+app.Figure.Visible = 'on';
+drawnow;
+
+selectModule(app, 'clt-abd');
+app.Figure.Position = [-10000, windowY, 1279, 799];
+drawnow;
+app.Figure.Position = [-10000, windowY, 1280, 800];
+drawnow;
+
+verifyFalse(testCase, contains(lower(app.StatusLine.Text), 'error'));
+verifyEqual(testCase, app.Results.classification, 'symmetric-balanced');
+verifyGreaterThan(testCase, app.Results.bending.nuxyb, 0);
+
+tables = findall(app.ResultsPanel, 'Type', 'uitable');
+verifyGreaterThanOrEqual(testCase, numel(tables), 5); % A, B, D, moduli, orientation
+
+foundModuli = false;
+foundOrientation = false;
+for k = 1:numel(tables)
+    cols = tables(k).ColumnName;
+    if isequal(cols, {'Property'; 'Membrane'; 'Bending'; 'Unit'})
+        foundModuli = true;
+        verifyEqual(testCase, size(tables(k).Data), [5, 4]);
+        verifyEqual(testCase, tables(k).ColumnWidth, {'2x', '3x', '3x', '2x'});
+        verifyEqual(testCase, tables(k).Data{1, 1}, 'Ex');
+        verifyGreaterThan(testCase, str2double(tables(k).Data{4, 3}), 0);
+    elseif numel(cols) == 3 && strcmp(cols{1}, 'Bin')
+        foundOrientation = true;
+        verifyEqual(testCase, size(tables(k).Data), [6, 3]);
+        verifyEqual(testCase, tables(k).ColumnWidth, {'2x', '3x', '2x'});
+        verifyEqual(testCase, tables(k).Data{1, 3}, '25.00');
+        verifyEqual(testCase, tables(k).Data{6, 3}, '100.00');
+    end
+end
+verifyTrue(testCase, foundModuli);
+verifyTrue(testCase, foundOrientation);
+
+labels = findall(app.ResultsPanel, 'Type', 'uilabel');
+allLabelText = strjoin(string({labels.Text}), newline);
+verifyTrue(testCase, contains(allLabelText, 'symmetric-balanced'));
+verifyTrue(testCase, contains(allLabelText, '10% rule guideline'));
+
+app.TheoryToggle.Value = true;
+cb = app.TheoryToggle.ValueChangedFcn;
+cb(app.TheoryToggle, []);
+theoryText = strjoin(string(app.TheoryText.Value(:)), newline);
+verifyTrue(testCase, contains(theoryText, 'lam_moduli.m'));
+verifyTrue(testCase, contains(theoryText, 'lam_type.m'));
+verifyTrue(testCase, contains(theoryText, 'ten_percent_rule.m'));
+verifyTrue(testCase, contains(theoryText, 'nuxyb = -d12/d11'));
+
+% Maximized check
+app.Figure.Position = [-10000, windowY, 1600, 1000];
+drawnow;
 verifyFalse(testCase, contains(lower(app.StatusLine.Text), 'error'));
 end
 

@@ -1104,6 +1104,120 @@ inputs = struct( ...
     'n_theta', nTheta);
 end
 
+function testLaminatePropertiesEffectiveModuliAndReciprocity(testCase)
+state = AppState();
+mat = state.material;
+
+% 1. Quasi-isotropic [0/45/-45/90]s: isotropic membrane relations
+qi = laminate_properties_core(mat, state.layup);
+scaleE = qi.membrane.Ex_MPa;
+verifyEqual(testCase, qi.membrane.Ex_MPa, qi.membrane.Ey_MPa, ...
+    'AbsTol', 1e-10 * scaleE);
+verifyEqual(testCase, qi.membrane.nuxy, qi.membrane.nuyx, 'AbsTol', 1e-10);
+verifyEqual(testCase, qi.membrane.Gxy_MPa, ...
+    qi.membrane.Ex_MPa / (2 * (1 + qi.membrane.nuxy)), ...
+    'AbsTol', 1e-10 * scaleE);
+verifyFalse(testCase, qi.has_B_coupling);
+verifyEqual(testCase, qi.classification, 'symmetric-balanced');
+
+% Bending Poisson sign regression (legacy lam_moduli.m omits minus signs)
+verifyGreaterThan(testCase, qi.bending.nuxyb, 0);
+verifyGreaterThan(testCase, qi.bending.nuyxb, 0);
+verifyEqual(testCase, qi.bending.nuxyb * qi.bending.Eyb_MPa, ...
+    qi.bending.nuyxb * qi.bending.Exb_MPa, ...
+    'AbsTol', 1e-10 * max(qi.bending.Exb_MPa, qi.bending.Eyb_MPa));
+
+% 2. UD [0]: recovers lamina properties identically in membrane and bending
+udLayup = struct('angles_deg', 0, 'thickness_mm', 1.0);
+ud = laminate_properties_core(mat, udLayup);
+verifyEqual(testCase, ud.membrane.Ex_MPa, mat.E11, 'AbsTol', 1e-10 * mat.E11);
+verifyEqual(testCase, ud.membrane.Ey_MPa, mat.E22, 'AbsTol', 1e-10 * mat.E22);
+verifyEqual(testCase, ud.membrane.Gxy_MPa, mat.G12, 'AbsTol', 1e-10 * mat.G12);
+verifyEqual(testCase, ud.membrane.nuxy, mat.v12, 'AbsTol', 1e-12);
+verifyEqual(testCase, ud.bending.Exb_MPa, mat.E11, 'AbsTol', 1e-10 * mat.E11);
+verifyEqual(testCase, ud.bending.Eyb_MPa, mat.E22, 'AbsTol', 1e-10 * mat.E22);
+verifyEqual(testCase, ud.bending.nuxyb, mat.v12, 'AbsTol', 1e-12);
+
+% 3. Cross-ply [0/90/90/0]: match hand formulas from A/D inverse blocks
+xpLayup = struct('angles_deg', [0, 90, 90, 0], 'thickness_mm', 0.125 * ones(1, 4));
+xp = laminate_properties_core(mat, xpLayup);
+h = sum(xpLayup.thickness_mm);
+verifyEqual(testCase, xp.membrane.Ex_MPa, 1 / (h * xp.a(1, 1)), 'AbsTol', 1e-10 * xp.membrane.Ex_MPa);
+verifyEqual(testCase, xp.membrane.Ey_MPa, 1 / (h * xp.a(2, 2)), 'AbsTol', 1e-10 * xp.membrane.Ey_MPa);
+verifyEqual(testCase, xp.membrane.Gxy_MPa, 1 / (h * xp.a(3, 3)), 'AbsTol', 1e-10 * xp.membrane.Gxy_MPa);
+verifyEqual(testCase, xp.membrane.Ex_MPa, xp.membrane.Ey_MPa, 'AbsTol', 1e-10 * xp.membrane.Ex_MPa);
+verifyGreaterThan(testCase, xp.bending.Exb_MPa, xp.bending.Eyb_MPa);
+verifyEqual(testCase, xp.bending.nuxyb * xp.bending.Eyb_MPa, ...
+    xp.bending.nuyxb * xp.bending.Exb_MPa, ...
+    'AbsTol', 1e-10 * max(xp.bending.Exb_MPa, xp.bending.Eyb_MPa));
+
+% 4. Symmetric-only [45, 45] still computes bending moduli (unlike legacy lam_moduli)
+symOnly = laminate_properties_core(mat, struct('angles_deg', [45, 45], 'thickness_mm', [0.5, 0.5]));
+verifyEqual(testCase, symOnly.classification, 'symmetric');
+verifyGreaterThan(testCase, symOnly.bending.Exb_MPa, 0);
+verifyTrue(testCase, isfinite(symOnly.bending.nuxyb));
+end
+
+function testLaminatePropertiesOrientationAndClassification(testCase)
+state = AppState();
+mat = state.material;
+
+% Default QI layup: 25/25/25/25/0, total = 100%, no 10% rule warning
+qi = laminate_properties_core(mat, state.layup);
+verifyEqual(testCase, qi.orientation.deg_0_pct, 25, 'AbsTol', 1e-12);
+verifyEqual(testCase, qi.orientation.deg_p45_pct, 25, 'AbsTol', 1e-12);
+verifyEqual(testCase, qi.orientation.deg_m45_pct, 25, 'AbsTol', 1e-12);
+verifyEqual(testCase, qi.orientation.deg_90_pct, 25, 'AbsTol', 1e-12);
+verifyEqual(testCase, qi.orientation.other_pct, 0, 'AbsTol', 1e-12);
+verifyEqual(testCase, qi.orientation.total_pct, 100, 'AbsTol', 1e-12);
+verifyEmpty(testCase, qi.orientation.bins_below_10pct);
+verifyEmpty(testCase, qi.ten_percent_notes);
+
+% Modulo-180 mapping: 135 -> -45, 180 -> 0, -90 -> 90, 30 -> other
+modLayup = struct('angles_deg', [135, 180, -90, 30], 'thickness_mm', ones(1, 4));
+mp = laminate_properties_core(mat, modLayup);
+verifyEqual(testCase, mp.orientation.deg_m45_pct, 25, 'AbsTol', 1e-12);
+verifyEqual(testCase, mp.orientation.deg_0_pct, 25, 'AbsTol', 1e-12);
+verifyEqual(testCase, mp.orientation.deg_90_pct, 25, 'AbsTol', 1e-12);
+verifyEqual(testCase, mp.orientation.other_pct, 25, 'AbsTol', 1e-12);
+verifyEqual(testCase, mp.orientation.deg_p45_pct, 0, 'AbsTol', 1e-12);
+verifyEqual(testCase, mp.orientation.total_pct, 100, 'AbsTol', 1e-12);
+verifyEqual(testCase, mp.orientation.bins_below_10pct, {'+45 deg'});
+verifyTrue(testCase, any(contains(mp.ten_percent_notes, 'guideline (not a failure criterion)')));
+
+% Unequal thickness weighting: [0, 45] with [0.75, 0.25]
+wLayup = struct('angles_deg', [0, 45], 'thickness_mm', [0.75, 0.25]);
+wp = laminate_properties_core(mat, wLayup);
+verifyEqual(testCase, wp.orientation.deg_0_pct, 75, 'AbsTol', 1e-12);
+verifyEqual(testCase, wp.orientation.deg_p45_pct, 25, 'AbsTol', 1e-12);
+verifyEqual(testCase, wp.orientation.deg_m45_pct, 0, 'AbsTol', 1e-12);
+verifyEqual(testCase, wp.orientation.deg_90_pct, 0, 'AbsTol', 1e-12);
+verifyEqual(testCase, wp.orientation.total_pct, 100, 'AbsTol', 1e-12);
+verifyEqual(testCase, wp.orientation.bins_below_10pct, {'-45 deg', '90 deg'});
+verifyTrue(testCase, wp.has_B_coupling);
+
+% Classification corrections vs legacy lam_type.m
+pAngle = laminate_properties_core(mat, struct('angles_deg', [45, -45], 'thickness_mm', [0.5, 0.5]));
+verifyEqual(testCase, pAngle.classification, 'balanced');
+verifyFalse(testCase, pAngle.is_symmetric);
+verifyTrue(testCase, pAngle.is_balanced);
+
+pMismatch = laminate_properties_core(mat, struct('angles_deg', [45, -30], 'thickness_mm', [0.5, 0.5]));
+verifyEqual(testCase, pMismatch.classification, 'unsymmetric-unbalanced');
+verifyFalse(testCase, pMismatch.is_balanced);
+
+pModBal = laminate_properties_core(mat, struct('angles_deg', [0, 45, 135, 180], 'thickness_mm', 0.125 * ones(1, 4)));
+verifyTrue(testCase, pModBal.is_balanced);
+
+% Regression vs legacy lam_moduli.m sign error on QI bending Poisson ratio
+[A, B, D] = abd(state.layup.thickness_mm, state.layup.angles_deg, ...
+    mat.E11, mat.E22, mat.G12, mat.v12);
+[a_inv, ~, ~, d_inv] = abd_inv(A, B, D);
+[~, legacyBnd] = lam_moduli(B, D, a_inv, d_inv, sum(state.layup.thickness_mm), 'symmetric-balanced');
+verifyLessThan(testCase, legacyBnd{2, 4}, 0);
+verifyEqual(testCase, qi.bending.nuxyb, -legacyBnd{2, 4}, 'AbsTol', 1e-12);
+end
+
 function verifyAnalyticalInvariants(testCase, A, B, D, totalThickness, relTol, isQuasiIsotropic)
 % Independent laminate symmetry/balance checks, not derived from golden values.
 scaleA = max(1, norm(A, 'fro'));
